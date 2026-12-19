@@ -18,17 +18,10 @@
 #include <game/client/gameclient.h>
 #include <game/client/prediction/entities/character.h>
 
+#include <bit>
 #include <memory>
 #include <vector>
 
-#ifdef _MSC_VER
-#include <intrin.h>
-#define popcount64 _mm_popcnt_u64
-#elif defined(__GNUC__) || defined(__clang__)
-#define popcount64 __builtin_popcountll
-#else
-#error "Unsupported compiler"
-#endif
 
 enum class EHookStrongWeakState
 {
@@ -686,7 +679,7 @@ private:
 protected:
 	void Update(CGameClient &This, const CNamePlateData &Data) override
 	{
-		int ActiveFlagsCount = popcount64(Data.m_TrackedFlags);
+		const int ActiveFlagsCount = std::popcount((unsigned)Data.m_TrackedFlags);
 
 		if(!Data.m_ShowFlags || ActiveFlagsCount == 0)
 		{

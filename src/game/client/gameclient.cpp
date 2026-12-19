@@ -1738,12 +1738,12 @@ void CGameClient::SkinStealTick(CCharacter *pChar)
 				g_Config.m_ClDummyUseCustomColor = 1;
 				Changed = true;
 			}
-			if(g_Config.m_ClDummyColorBody != TargetClient.m_ColorBody)
+			if(g_Config.m_ClDummyColorBody != (unsigned)TargetClient.m_ColorBody)
 			{
 				g_Config.m_ClDummyColorBody = TargetClient.m_ColorBody;
 				Changed = true;
 			}
-			if(g_Config.m_ClDummyColorFeet != TargetClient.m_ColorFeet)
+			if(g_Config.m_ClDummyColorFeet != (unsigned)TargetClient.m_ColorFeet)
 			{
 				g_Config.m_ClDummyColorFeet = TargetClient.m_ColorFeet;
 				Changed = true;
@@ -1772,12 +1772,12 @@ void CGameClient::SkinStealTick(CCharacter *pChar)
 				g_Config.m_ClPlayerUseCustomColor = 1;
 				Changed = true;
 			}
-			if(g_Config.m_ClPlayerColorBody != TargetClient.m_ColorBody)
+			if(g_Config.m_ClPlayerColorBody != (unsigned)TargetClient.m_ColorBody)
 			{
 				g_Config.m_ClPlayerColorBody = TargetClient.m_ColorBody;
 				Changed = true;
 			}
-			if(g_Config.m_ClPlayerColorFeet != TargetClient.m_ColorFeet)
+			if(g_Config.m_ClPlayerColorFeet != (unsigned)TargetClient.m_ColorFeet)
 			{
 				g_Config.m_ClPlayerColorFeet = TargetClient.m_ColorFeet;
 				Changed = true;

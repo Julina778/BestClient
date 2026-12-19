@@ -251,24 +251,31 @@ void CPlayers::RenderHookCollLine(
 
 	vec2 Position = GameClient()->m_aClients[ClientId].m_RenderPos;
 
+	// fork: shared by grenade/laser path prediction
+	auto PathPredictionAlpha = [&]() {
+		const float BaseAlpha = GameClient()->IsOtherTeam(ClientId) ? g_Config.m_ClShowOthersAlpha / 100.0f : 1.0f;
+		return BaseAlpha * (float)g_Config.m_ClHookCollAlpha / 100.0f;
+	};
+	auto PathPredictionDirection = [&]() {
+		if(!Local || GameClient()->m_Snap.m_SpecInfo.m_Active || Client()->State() == IClient::STATE_DEMOPLAYBACK)
+			return direction(Angle);
+		const int MouseX = (int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].x;
+		const int MouseY = (int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].y;
+		// fix direction if mouse is exactly in the center
+		if(!MouseX && !MouseY)
+			return vec2(1, 0);
+		return normalize(vec2(MouseX, MouseY));
+	};
+
 	if((g_Config.m_ClGrenadePathOthers == 1 || Local) && g_Config.m_ClGrenadePath && Player.m_Weapon == WEAPON_GRENADE)
 	{
-		float Alpha = GameClient()->IsOtherTeam(ClientId) ? g_Config.m_ClShowOthersAlpha / 100.0f : 1.0f;
-		Alpha *= (float)g_Config.m_ClHookCollAlpha / 100;
-
-		vec2 ExDirection = direction(Angle);
-
-		if(Local && !GameClient()->m_Snap.m_SpecInfo.m_Active && Client()->State() != IClient::STATE_DEMOPLAYBACK)
-		{
-			ExDirection = normalize(vec2((int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].x, (int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].y));
-
-			// fix direction if mouse is exactly in the center
-			if(!(int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].x && !(int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].y)
-				ExDirection = vec2(1, 0);
-		}
+		const float Alpha = PathPredictionAlpha();
+		const vec2 ExDirection = PathPredictionDirection();
 		int projlifetime = (int)(GameClient()->m_PredictedWorld.GameTickSpeed() * GameClient()->m_PredictedWorld.GlobalTuning()->m_GrenadeLifetime);
 		vec2 OldGPos = vec2(Position.x, Position.y) + ExDirection * CCharacterCore::PhysicalSize() * 0.75f;
-		CProjectile *proj = new CProjectile(&GameClient()->m_PredictedWorld, WEAPON_GRENADE, ClientId, OldGPos, ExDirection, projlifetime, false, false, 0, LAYER_GAME, -1);
+		// stack object: inserted into the predicted world here, removed again by its destructor at end of scope
+		CProjectile Proj(&GameClient()->m_PredictedWorld, WEAPON_GRENADE, ClientId, OldGPos, ExDirection, projlifetime, false, false, 0, LAYER_GAME, -1);
+		CProjectile *proj = &Proj;
 		Graphics()->TextureClear();
 		Graphics()->LinesBegin();
 		Graphics()->SetColor(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClHookCollColorNoColl)).WithAlpha(Alpha));
@@ -310,7 +317,6 @@ void CPlayers::RenderHookCollLine(
 			}
 		}
 		proj->GameWorld()->m_GameTick = InitialTick;
-		delete proj;
 		Graphics()->LinesEnd();
 		Graphics()->QuadsBegin();
 		Graphics()->SetColor(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClHookCollColorNoColl)).WithAlpha(Alpha));
@@ -322,24 +328,15 @@ void CPlayers::RenderHookCollLine(
 	// DClient FNG laser prediction
 	if((g_Config.m_ClLaserPathOthers == 1 || Local) && g_Config.m_ClLaserPath && (Player.m_Weapon == WEAPON_LASER || Player.m_Weapon == WEAPON_SHOTGUN) && (GameClient()->m_GameWorld.m_WorldConfig.m_IsFNG || AlwaysRenderHookColl || RenderHookCollPlayer))
 	{
-		float Alpha = GameClient()->IsOtherTeam(ClientId) ? g_Config.m_ClShowOthersAlpha / 100.0f : 1.0f;
-		Alpha *= (float)g_Config.m_ClHookCollAlpha / 100;
-
-		vec2 ExDirection = direction(Angle);
-
-		if(Local && !GameClient()->m_Snap.m_SpecInfo.m_Active && Client()->State() != IClient::STATE_DEMOPLAYBACK)
-		{
-			ExDirection = normalize(vec2((int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].x, (int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].y));
-
-			// fix direction if mouse is exactly in the center
-			if(!(int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].x && !(int)GameClient()->m_Controls.m_aMousePos[g_Config.m_ClDummy].y)
-				ExDirection = vec2(1, 0);
-		}
+		const float Alpha = PathPredictionAlpha();
+		const vec2 ExDirection = PathPredictionDirection();
 		float LaserReach = GameClient()->m_PredictedWorld.GlobalTuning()->m_LaserReach;
-		CLaser *Proj = new CLaser(&GameClient()->m_PredictedWorld, Position, ExDirection, LaserReach, ClientId, WEAPON_LASER);
+		CLaser Laser(&GameClient()->m_PredictedWorld, Position, ExDirection, LaserReach, ClientId, WEAPON_LASER);
+		CLaser *Proj = &Laser;
 		int InitialTick = Proj->GameWorld()->m_GameTick;
 		vec2 PrevPos = Position;
 		std::vector<vec2> Lines;
+		Lines.reserve(8);
 		Lines.push_back(Position);
 
 		for(int i = 1; !Proj->m_MarkedForDestroy; i++)
@@ -390,7 +387,6 @@ void CPlayers::RenderHookCollLine(
 		}
 
 		Proj->GameWorld()->m_GameTick = InitialTick;
-		delete Proj;
 	}
 	vec2 Direction = direction(Angle);
 

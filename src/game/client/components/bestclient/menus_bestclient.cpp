@@ -1404,39 +1404,39 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 		BlockBg.y -= BlockPadding * 0.5f;
 		BlockBg.Draw(BlockColor, IGraphics::CORNER_ALL, 10.0f);
 
-		CUIRect MainView = GrenadeLaserBlock;
+		CUIRect BlockView = GrenadeLaserBlock;
 		CUIRect Label;
-		MainView.HSplitTop(LineSize, &Label, &MainView);
+		BlockView.HSplitTop(LineSize, &Label, &BlockView);
 
 		Ui()->DoLabel(&Label, BcLocalize("Grenade & Laser Path"), HeadlineFontSize, TEXTALIGN_ML);
-		MainView.HSplitTop(MarginSmall, nullptr, &MainView);
+		BlockView.HSplitTop(MarginSmall, nullptr, &BlockView);
 
-		MainView.HSplitTop(LineSize, &Label, &MainView);
+		BlockView.HSplitTop(LineSize, &Label, &BlockView);
 		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClGrenadePath, BcLocalize("Grenade path prediction"), &g_Config.m_ClGrenadePath, &Label, LineSize);
 
 		if(GrenadeExpandedHeight > 0.5f)
 		{
-			CUIRect Visible = MainView;
+			CUIRect Visible = BlockView;
 			Visible.h = GrenadeExpandedHeight;
 			Ui()->ClipEnable(&Visible);
 
-			//MainView.HSplitTop(MarginSmall, nullptr, &MainView);
-			MainView.HSplitTop(LineSize, &Label, &MainView);
+			//BlockView.HSplitTop(MarginSmall, nullptr, &BlockView);
+			BlockView.HSplitTop(LineSize, &Label, &BlockView);
 			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClGrenadePathOthers, BcLocalize("Grenade path prediction others"), &g_Config.m_ClGrenadePathOthers, &Label, LineSize);
 
 			Ui()->ClipDisable();
 		}
-		MainView.HSplitTop(LineSize, &Label, &MainView);
+		BlockView.HSplitTop(LineSize, &Label, &BlockView);
 		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClLaserPath, BcLocalize("Laser path prediction"), &g_Config.m_ClLaserPath, &Label, LineSize);
 
 		if(LaserExpandedHeight > 0.5f)
 		{
-			CUIRect Visible = MainView;
+			CUIRect Visible = BlockView;
 			Visible.h = LaserExpandedHeight;
 			Ui()->ClipEnable(&Visible);
 
-			//MainView.HSplitTop(MarginSmall, nullptr, &MainView);
-			MainView.HSplitTop(LineSize, &Label, &MainView);
+			//BlockView.HSplitTop(MarginSmall, nullptr, &BlockView);
+			BlockView.HSplitTop(LineSize, &Label, &BlockView);
 			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClLaserPathOthers, BcLocalize("Laser path prediction others"), &g_Config.m_ClLaserPathOthers, &Label, LineSize);
 
 			Ui()->ClipDisable();
