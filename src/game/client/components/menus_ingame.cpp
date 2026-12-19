@@ -6,8 +6,10 @@
 #include "voting.h"
 
 #include <base/color.h>
+#include <base/dbg.h>
 #include <base/math.h>
-#include <base/system.h>
+#include <base/str.h>
+#include <base/time.h>
 
 #include <engine/console.h>
 #include <engine/demo.h>
@@ -35,6 +37,7 @@
 #include <game/client/ui_scrollregion.h>
 #include <game/localization.h>
 
+#include <algorithm>
 #include <chrono>
 
 using namespace std::chrono_literals;
@@ -91,12 +94,12 @@ void CMenus::RenderGame(CUIRect MainView)
 	if(!Client()->DummyAllowed())
 	{
 		DoButton_Menu(&s_DummyButton, Localize("Connect Dummy"), 1, &Button);
-		GameClient()->m_Tooltips.DoToolTip(&s_DummyButton, &Button, Localize("Dummy is not allowed on this server"));
+		Ui()->DoToolTip(&s_DummyButton, &Button, Localize("Dummy is not allowed on this server"));
 	}
 	else if(Client()->DummyConnectingDelayed())
 	{
 		DoButton_Menu(&s_DummyButton, Localize("Connect Dummy"), 1, &Button);
-		GameClient()->m_Tooltips.DoToolTip(&s_DummyButton, &Button, Localize("Please wait…"));
+		Ui()->DoToolTip(&s_DummyButton, &Button, Localize("Please wait…"));
 	}
 	else if(Client()->DummyConnecting())
 	{
@@ -214,38 +217,34 @@ void CMenus::RenderGame(CUIRect MainView)
 		}
 	}
 
-	if(GameClient()->m_ReceivedDDNetPlayer && GameClient()->m_Snap.m_pLocalInfo && (ShowDDRaceButtons || !GameClient()->IsTeamPlay()))
+	if(!GameClient()->m_Training.Active() && GameClient()->m_ReceivedDDNetPlayer && GameClient()->m_Snap.m_pLocalInfo && (ShowDDRaceButtons || !GameClient()->IsTeamPlay())) // bestclient
 	{
-		const bool ShowJoinGameButton = Paused || Spec;
-		if(ShowJoinGameButton)
+		if(GameClient()->m_Snap.m_pLocalInfo->m_Team == TEAM_SPECTATORS || Paused || Spec)
 		{
-			ButtonBar.VSplitLeft(120.0f, &Button, &ButtonBar);
+			ButtonBar.VSplitLeft((!Paused && !Spec) ? 65.0f : 120.0f, &Button, &ButtonBar);
 			ButtonBar.VSplitLeft(5.0f, nullptr, &ButtonBar);
 
 			static CButtonContainer s_PauseButton;
-			if(DoButton_Menu(&s_PauseButton, Localize("Join game"), 0, &Button))
+			if(DoButton_Menu(&s_PauseButton, (!Paused && !Spec) ? Localize("Pause") : Localize("Join game"), 0, &Button))
 			{
 				Console()->ExecuteLine("say /pause", IConsole::CLIENT_ID_UNSPECIFIED);
 				SetActive(false);
 			}
 		}
-		else if(GameClient()->m_Snap.m_pLocalInfo->m_Team != TEAM_SPECTATORS)
+		// bestclient
+		else
 		{
-			// BestClient: fast practice button, shrinks when the button bar runs out of width
-			const bool ShowAutoCameraButton = GameClient()->m_Snap.m_pLocalInfo && (GameClient()->m_Snap.m_pLocalInfo->m_Team == TEAM_SPECTATORS || Paused || Spec);
 			constexpr float NormalPracticeButtonWidth = 120.0f;
 			constexpr float CompactPracticeButtonWidth = 52.0f;
 			constexpr float PracticeButtonMinWidth = 32.0f;
 			constexpr float ButtonSpacing = 5.0f;
-			const float ReservedWidth = ShowAutoCameraButton ? (32.0f + ButtonSpacing) : 0.0f;
 
-			const bool CompactPractice = ButtonBar.w < NormalPracticeButtonWidth + ButtonSpacing + ReservedWidth;
+			const bool CompactPractice = ButtonBar.w < NormalPracticeButtonWidth + ButtonSpacing;
 			float PracticeButtonWidth = CompactPractice ? CompactPracticeButtonWidth : NormalPracticeButtonWidth;
-			const float MaxPracticeButtonWidth = maximum(0.0f, ButtonBar.w - ReservedWidth);
-			if(MaxPracticeButtonWidth < PracticeButtonMinWidth)
-				PracticeButtonWidth = MaxPracticeButtonWidth;
+			if(ButtonBar.w < PracticeButtonMinWidth)
+				PracticeButtonWidth = ButtonBar.w;
 			else
-				PracticeButtonWidth = std::clamp(PracticeButtonWidth, PracticeButtonMinWidth, MaxPracticeButtonWidth);
+				PracticeButtonWidth = std::clamp(PracticeButtonWidth, PracticeButtonMinWidth, ButtonBar.w);
 
 			if(PracticeButtonWidth > 0.0f)
 			{
@@ -257,11 +256,11 @@ void CMenus::RenderGame(CUIRect MainView)
 				const bool UseCompactLabel = CompactPractice || PracticeButtonWidth <= CompactPracticeButtonWidth;
 				const char *pFastPracticeLabel = UseCompactLabel ? "fp" : (GameClient()->m_FastPractice.Enabled() ? Localize("Stop practice") : Localize("Fast practice"));
 				if(DoButton_Menu(&s_FastPracticeButton, pFastPracticeLabel, GameClient()->m_FastPractice.Enabled() ? 1 : 0, &Button))
-				{
 					Console()->ExecuteLine("fast_practice_toggle", IConsole::CLIENT_ID_UNSPECIFIED);
-				}
+				Ui()->DoToolTip(&s_FastPracticeButton, &Button, BcLocalize("Practice part of the map as a ghost. The ghost's movements do not move your character on the server."), 300.0f);
 			}
 		}
+		// bestclient
 	}
 
 	if(GameClient()->m_Snap.m_pLocalInfo && (GameClient()->m_Snap.m_pLocalInfo->m_Team == TEAM_SPECTATORS || Paused || Spec))
@@ -278,7 +277,7 @@ void CMenus::RenderGame(CUIRect MainView)
 			GameClient()->m_Camera.ToggleAutoSpecCamera();
 		}
 		GameClient()->m_Camera.UpdateAutoSpecCameraTooltip();
-		GameClient()->m_Tooltips.DoToolTip(&s_AutoCameraButton, &Button, GameClient()->m_Camera.AutoSpecCameraTooltip());
+		Ui()->DoToolTip(&s_AutoCameraButton, &Button, GameClient()->m_Camera.AutoSpecCameraTooltip());
 	}
 
 	if(g_Config.m_ClTouchControls)
@@ -320,7 +319,6 @@ void CMenus::RenderGame(CUIRect MainView)
 		static CButtonContainer s_RemoveConsoleButton;
 		if(DoButton_Menu(&s_RemoveConsoleButton, Localize("Remote console"), 0, &Button))
 		{
-			SetActive(false);
 			Console()->ExecuteLine("toggle_remote_console", IConsole::CLIENT_ID_UNSPECIFIED);
 		}
 
@@ -329,7 +327,6 @@ void CMenus::RenderGame(CUIRect MainView)
 		static CButtonContainer s_LocalConsoleButton;
 		if(DoButton_Menu(&s_LocalConsoleButton, Localize("Console"), 0, &Button))
 		{
-			SetActive(false);
 			Console()->ExecuteLine("toggle_local_console", IConsole::CLIENT_ID_UNSPECIFIED);
 		}
 		// Only when these are all false, the preview page is rendered. Once the page is not rendered, update is needed upon next rendering.
@@ -596,16 +593,12 @@ void CMenus::RenderPlayers(CUIRect MainView)
 		// player info
 		Player.VSplitLeft(28.0f, &Button, &Player);
 
-		CTeeRenderInfo TeeInfo = CurrentClient.m_RenderInfo;
+		CTeeRenderInfo TeeInfo = GameClient()->m_BestClient.TeeRenderInfoForClient(Index); // bestclient
 		TeeInfo.m_Size = Button.h;
 
-		const CAnimState *pIdleState = CAnimState::GetIdle();
-		vec2 OffsetToMid;
-		CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeInfo, OffsetToMid);
-		vec2 TeeRenderPos(Button.x + Button.h / 2, Button.y + Button.h / 2 + OffsetToMid.y);
-		RenderTools()->RenderTee(pIdleState, &TeeInfo, EMOTE_NORMAL, vec2(1.0f, 0.0f), TeeRenderPos);
+		RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(Button.x + Button.h / 2, Button.y + Button.h / 2));
 		Ui()->DoButtonLogic(&s_aPlayerIds[Index][3], 0, &Button, BUTTONFLAG_NONE);
-		GameClient()->m_Tooltips.DoToolTip(&s_aPlayerIds[Index][3], &Button, CurrentClient.m_aSkinName);
+		Ui()->DoToolTip(&s_aPlayerIds[Index][3], &Button, CurrentClient.m_aSkinName);
 
 		Player.HSplitTop(1.5f, nullptr, &Player);
 		Player.VSplitMid(&Player, &Button);
@@ -661,8 +654,7 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 	const float FontSizeTitle = 32.0f;
 	const float FontSizeBody = 20.0f;
 
-	CServerInfo CurrentServerInfo;
-	Client()->GetServerInfo(&CurrentServerInfo);
+	const CServerInfo &CurrentServerInfo = Client()->ServerInfo();
 
 	CUIRect ServerInfo, GameInfo, Motd;
 	MainView.Draw(ms_ColorTabbarActive, IGraphics::CORNER_B, 10.0f);
@@ -717,7 +709,7 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 			m_CommunityIcons.Render(pIcon, Label, true);
 			static char s_CommunityTooltipButtonId;
 			Ui()->DoButtonLogic(&s_CommunityTooltipButtonId, 0, &Label, BUTTONFLAG_NONE);
-			GameClient()->m_Tooltips.DoToolTip(&s_CommunityTooltipButtonId, &Label, pCommunity->Name());
+			Ui()->DoToolTip(&s_CommunityTooltipButtonId, &Label, pCommunity->Name());
 		}
 	}
 
@@ -821,14 +813,16 @@ void CMenus::RenderServerInfo(CUIRect MainView)
 		default:
 			dbg_assert_failed("unknown team mode");
 		}
-		if((Config()->m_SvTeam == SV_TEAM_ALLOWED || Config()->m_SvTeam == SV_TEAM_MANDATORY) && (Config()->m_SvMinTeamSize != DefaultConfig::SvMinTeamSize || Config()->m_SvMaxTeamSize != DefaultConfig::SvMaxTeamSize))
+		int MinTeamSize = GameClient()->MinTeamSize();
+		int MaxTeamSize = GameClient()->MaxTeamSize();
+		if((Config()->m_SvTeam == SV_TEAM_ALLOWED || Config()->m_SvTeam == SV_TEAM_MANDATORY) && (MinTeamSize != DefaultConfig::SvMinTeamSize || MaxTeamSize != DefaultConfig::SvMaxTeamSize))
 		{
-			if(Config()->m_SvMinTeamSize != DefaultConfig::SvMinTeamSize && Config()->m_SvMaxTeamSize != DefaultConfig::SvMaxTeamSize)
-				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d, %s %d)", Localize("Teams"), pTeamMode, Localize("minimum", "Team size"), Config()->m_SvMinTeamSize, Localize("maximum", "Team size"), Config()->m_SvMaxTeamSize);
-			else if(Config()->m_SvMinTeamSize != DefaultConfig::SvMinTeamSize)
-				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d)", Localize("Teams"), pTeamMode, Localize("minimum", "Team size"), Config()->m_SvMinTeamSize);
+			if(MinTeamSize != DefaultConfig::SvMinTeamSize && MaxTeamSize != DefaultConfig::SvMaxTeamSize)
+				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d, %s %d)", Localize("Teams"), pTeamMode, Localize("minimum", "Team size"), MinTeamSize, Localize("maximum", "Team size"), MaxTeamSize);
+			else if(MinTeamSize != DefaultConfig::SvMinTeamSize)
+				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d)", Localize("Teams"), pTeamMode, Localize("minimum", "Team size"), MinTeamSize);
 			else
-				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d)", Localize("Teams"), pTeamMode, Localize("maximum", "Team size"), Config()->m_SvMaxTeamSize);
+				str_format(aBuf, sizeof(aBuf), "%s: %s (%s %d)", Localize("Teams"), pTeamMode, Localize("maximum", "Team size"), MaxTeamSize);
 		}
 		else
 			str_format(aBuf, sizeof(aBuf), "%s: %s", Localize("Teams"), pTeamMode);
@@ -858,11 +852,9 @@ void CMenus::RenderServerInfoMotd(CUIRect Motd)
 		return;
 
 	static CScrollRegion s_ScrollRegion;
-	vec2 ScrollOffset(0.0f, 0.0f);
 	CScrollRegionParams ScrollParams;
 	ScrollParams.m_ScrollUnit = 5 * MotdFontSize;
-	s_ScrollRegion.Begin(&Motd, &ScrollOffset, &ScrollParams);
-	Motd.y += ScrollOffset.y;
+	s_ScrollRegion.Begin(&Motd, &ScrollParams);
 
 	static float s_MotdHeight = 0.0f;
 	static int64_t s_MotdLastUpdateTime = -1;
@@ -966,15 +958,10 @@ bool CMenus::RenderServerControlKick(CUIRect MainView, bool FilterSpectators, bo
 		CUIRect TeeRect, Label;
 		Item.m_Rect.VSplitLeft(Item.m_Rect.h, &TeeRect, &Label);
 
-		CTeeRenderInfo TeeInfo = GameClient()->m_aClients[aPlayerIds[i]].m_RenderInfo;
+		CTeeRenderInfo TeeInfo = GameClient()->m_BestClient.TeeRenderInfoForClient(aPlayerIds[i]); // bestclient
 		TeeInfo.m_Size = TeeRect.h;
 
-		const CAnimState *pIdleState = CAnimState::GetIdle();
-		vec2 OffsetToMid;
-		CRenderTools::GetRenderTeeOffsetToRenderedTee(pIdleState, &TeeInfo, OffsetToMid);
-		vec2 TeeRenderPos(TeeRect.x + TeeInfo.m_Size / 2, TeeRect.y + TeeInfo.m_Size / 2 + OffsetToMid.y);
-
-		RenderTools()->RenderTee(pIdleState, &TeeInfo, EMOTE_NORMAL, vec2(1.0f, 0.0f), TeeRenderPos);
+		RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(TeeRect.x + TeeInfo.m_Size / 2, TeeRect.y + TeeInfo.m_Size / 2));
 
 		Ui()->DoLabel(&Label, GameClient()->m_aClients[aPlayerIds[i]].m_aName, 16.0f, TEXTALIGN_ML);
 	}
@@ -1208,7 +1195,7 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 	{
 		NewPage = PAGE_INTERNET;
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_InternetButton, &Button, Localize("Internet"));
+	Ui()->DoToolTip(&s_InternetButton, &Button, Localize("Internet"));
 
 	TabBar.VSplitLeft(75.0f, &Button, &TabBar);
 	static CButtonContainer s_LanButton;
@@ -1216,7 +1203,7 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 	{
 		NewPage = PAGE_LAN;
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_LanButton, &Button, Localize("LAN"));
+	Ui()->DoToolTip(&s_LanButton, &Button, Localize("LAN"));
 
 	TabBar.VSplitLeft(75.0f, &Button, &TabBar);
 	static CButtonContainer s_FavoritesButton;
@@ -1224,7 +1211,28 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 	{
 		NewPage = PAGE_FAVORITES;
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_FavoritesButton, &Button, Localize("Favorites"));
+	Ui()->DoToolTip(&s_FavoritesButton, &Button, Localize("Favorites"));
+
+	const int MaxPage = PAGE_FAVORITES + ServerBrowser()->FavoriteCommunities().size();
+	if(
+		!Ui()->IsPopupOpen() &&
+		CLineInput::GetActiveInput() == nullptr &&
+		(g_Config.m_UiPage >= PAGE_INTERNET && g_Config.m_UiPage <= MaxPage) &&
+		(m_MenuPage >= PAGE_INTERNET && m_MenuPage <= PAGE_FAVORITE_COMMUNITY_5))
+	{
+		if(Input()->KeyPress(KEY_RIGHT))
+		{
+			NewPage = g_Config.m_UiPage + 1;
+			if(NewPage > MaxPage)
+				NewPage = PAGE_INTERNET;
+		}
+		if(Input()->KeyPress(KEY_LEFT))
+		{
+			NewPage = g_Config.m_UiPage - 1;
+			if(NewPage < PAGE_INTERNET)
+				NewPage = MaxPage;
+		}
+	}
 
 	size_t FavoriteCommunityIndex = 0;
 	static CButtonContainer s_aFavoriteCommunityButtons[5];
@@ -1237,7 +1245,7 @@ void CMenus::RenderInGameNetwork(CUIRect MainView)
 		{
 			NewPage = Page;
 		}
-		GameClient()->m_Tooltips.DoToolTip(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], &Button, pCommunity->Name());
+		Ui()->DoToolTip(&s_aFavoriteCommunityButtons[FavoriteCommunityIndex], &Button, pCommunity->Name());
 
 		++FavoriteCommunityIndex;
 		if(FavoriteCommunityIndex >= std::size(s_aFavoriteCommunityButtons))
@@ -1297,7 +1305,7 @@ void CMenus::GhostlistPopulate()
 	for(auto &Ghost : m_vGhosts)
 	{
 		Ghost.m_Failed = false;
-		if(str_comp(Ghost.m_aPlayer, Client()->PlayerName()) == 0 && (!pOwnGhost || Ghost < *pOwnGhost))
+		if(str_comp(Ghost.m_aPlayer, Client()->PlayerName()) == 0 && (!pOwnGhost || Ghost.m_Time < pOwnGhost->m_Time))
 			pOwnGhost = &Ghost;
 	}
 
@@ -1346,7 +1354,7 @@ void CMenus::UpdateOwnGhost(CGhostItem Item)
 
 	Item.m_Date = std::time(nullptr);
 	Item.m_Failed = false;
-	m_vGhosts.insert(std::lower_bound(m_vGhosts.begin(), m_vGhosts.end(), Item), Item);
+	m_vGhosts.push_back(Item);
 	SortGhostlist();
 }
 
@@ -1450,9 +1458,27 @@ void CMenus::RenderGhost(CUIRect MainView)
 
 	View.Draw(ColorRGBA(0, 0, 0, 0.15f), 0, 0);
 
-	const int NumGhosts = m_vGhosts.size();
-	int NumFailed = 0;
-	int NumActivated = 0;
+	int NumGhosts;
+	int NumFailed;
+	int NumActivated;
+	const auto &&UpdateCounts = [&]() {
+		NumGhosts = m_vGhosts.size();
+		NumFailed = 0;
+		NumActivated = 0;
+		for(const CGhostItem &Ghost : m_vGhosts)
+		{
+			if(Ghost.m_Failed || !Ghost.HasFile())
+			{
+				NumFailed++;
+			}
+			else if(Ghost.Active())
+			{
+				NumActivated++;
+			}
+		}
+	};
+	UpdateCounts();
+
 	static int s_SelectedIndex = 0;
 	static CListBox s_ListBox;
 	s_ListBox.DoStart(17.0f, NumGhosts, 1, 3, s_SelectedIndex, &View, false);
@@ -1461,11 +1487,6 @@ void CMenus::RenderGhost(CUIRect MainView)
 	{
 		const CGhostItem *pGhost = &m_vGhosts[i];
 		const CListboxItem Item = s_ListBox.DoNextItem(pGhost);
-
-		if(pGhost->m_Failed)
-			NumFailed++;
-		if(pGhost->Active())
-			NumActivated++;
 
 		if(!Item.m_Visible)
 			continue;
@@ -1540,6 +1561,7 @@ void CMenus::RenderGhost(CUIRect MainView)
 	{
 		GameClient()->m_Ghost.UnloadAll();
 		GhostlistPopulate();
+		UpdateCounts();
 	}
 
 	Status.VSplitLeft(5.0f, &Button, &Status);
@@ -1564,22 +1586,28 @@ void CMenus::RenderGhost(CUIRect MainView)
 			for(int i = 0; i < NumGhosts; i++)
 			{
 				CGhostItem *pGhost = &m_vGhosts[i];
-				if(pGhost->m_Failed || (ActivateAll && pGhost->m_Slot != -1))
+				if(pGhost->m_Failed || !pGhost->HasFile())
 					continue;
 
 				if(ActivateAll)
 				{
-					if(!GameClient()->m_Ghost.FreeSlots())
-						break;
+					if(!pGhost->Active())
+					{
+						if(!GameClient()->m_Ghost.FreeSlots())
+							break;
 
-					pGhost->m_Slot = GameClient()->m_Ghost.Load(pGhost->m_aFilename);
-					if(pGhost->m_Slot == -1)
-						pGhost->m_Failed = true;
+						pGhost->m_Slot = GameClient()->m_Ghost.Load(pGhost->m_aFilename);
+						if(pGhost->m_Slot == -1)
+							pGhost->m_Failed = true;
+					}
 				}
 				else
 				{
-					GameClient()->m_Ghost.UnloadAll();
-					pGhost->m_Slot = -1;
+					if(pGhost->Active())
+					{
+						GameClient()->m_Ghost.Unload(pGhost->m_Slot);
+						pGhost->m_Slot = -1;
+					}
 				}
 			}
 		}
@@ -1623,6 +1651,12 @@ void CMenus::RenderGhost(CUIRect MainView)
 		if(pGhost->Active())
 			GameClient()->m_Ghost.Unload(pGhost->m_Slot);
 		DeleteGhostItem(s_SelectedIndex);
+		s_SelectedIndex = std::min(s_SelectedIndex, (int)m_vGhosts.size() - 1);
+		if(s_SelectedIndex == -1)
+		{
+			return;
+		}
+		pGhost = &m_vGhosts[s_SelectedIndex];
 	}
 
 	Status.VSplitRight(5.0f, &Status, nullptr);
@@ -1644,7 +1678,7 @@ void CMenus::RenderIngameHint()
 		return;
 
 	float Width = 300 * Graphics()->ScreenAspect();
-	Graphics()->MapScreen(0, 0, Width, 300);
+	Graphics()->MapScreenToSize(Width, 300);
 	TextRender()->TextColor(1, 1, 1, 1);
 	TextRender()->Text(5, 280, 5, Localize("Menu opened. Press Esc key again to close menu."), -1.0f);
 	Ui()->MapScreen();

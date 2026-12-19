@@ -1,8 +1,11 @@
+#include <base/fs.h>
 #include <base/logger.h>
+#include <base/mem.h>
 #include <base/os.h>
-#include <base/system.h>
+#include <base/str.h>
 
 #include <engine/gfx/image_manipulation.h>
+#include <engine/map.h>
 #include <engine/shared/datafile.h>
 #include <engine/storage.h>
 
@@ -11,6 +14,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+
+static constexpr const char *const TOOL_NAME = "map_optimize";
 
 static void ClearTransparentPixels(uint8_t *pImg, int Width, int Height)
 {
@@ -64,9 +69,13 @@ static void ClearPixelsTile(uint8_t *pImg, int Width, int Height, int TileIndex)
 	}
 }
 
-static void GetImageSHA256(uint8_t *pImgBuff, int ImgSize, int Width, int Height, char *pSHA256Str, size_t SHA256StrSize)
+// bestclient
+static bool GetImageSHA256(uint8_t *pImgBuff, int ImgSize, int Width, int Height, char *pSHA256Str, size_t SHA256StrSize)
 {
 	uint8_t *pNewImgBuff = (uint8_t *)malloc(ImgSize);
+	if(!pNewImgBuff)
+		return false;
+	// bestclient
 
 	// Clear fully transparent pixels, so the SHA is easier to identify with the original image
 	CopyOpaquePixels(pNewImgBuff, pImgBuff, Width, Height);
@@ -75,7 +84,9 @@ static void GetImageSHA256(uint8_t *pImgBuff, int ImgSize, int Width, int Height
 	sha256_str(SHAStr, pSHA256Str, SHA256StrSize);
 
 	free(pNewImgBuff);
-}
+	// bestclient
+	return true;
+} // bestclient
 
 int main(int argc, const char **argv)
 {
@@ -85,12 +96,12 @@ int main(int argc, const char **argv)
 	std::unique_ptr<IStorage> pStorage = std::unique_ptr<IStorage>(CreateStorage(IStorage::EInitializationType::BASIC, argc, argv));
 	if(!pStorage)
 	{
-		log_error("map_optimize", "Error creating basic storage");
+		log_error(TOOL_NAME, "Error creating basic storage");
 		return -1;
 	}
 	if(argc <= 1 || argc > 3)
 	{
-		dbg_msg("map_optimize", "Usage: map_optimize <source map filepath> [<dest map filepath>]");
+		log_error(TOOL_NAME, "Usage: %s <source map filepath> [<dest map filepath>]", argc > 0 ? argv[0] : TOOL_NAME);
 		return -1;
 	}
 
@@ -99,27 +110,35 @@ int main(int argc, const char **argv)
 	{
 		str_format(aFilename, sizeof(aFilename), "out/%s", argv[2]);
 
-		fs_makedir_rec_for(aFilename);
+		if(fs_makedir_rec_for(aFilename) != 0)
+		{
+			// Error already logged by fs_makedir_rec_for
+			return -1;
+		}
 	}
 	else
 	{
-		fs_makedir("out");
+		if(fs_makedir("out") != 0)
+		{
+			// Error already logged by fs_makedir
+			return -1;
+		}
 		char aBuff[IO_MAX_PATH_LENGTH];
-		IStorage::StripPathAndExtension(argv[1], aBuff, sizeof(aBuff));
+		fs_split_file_extension(fs_filename(argv[1]), aBuff, sizeof(aBuff));
 		str_format(aFilename, sizeof(aFilename), "out/%s.map", aBuff);
 	}
 
-	CDataFileReader Reader;
-	if(!Reader.Open(pStorage.get(), argv[1], IStorage::TYPE_ABSOLUTE))
+	std::shared_ptr<IMap> pMap = CreateMap();
+	if(!pMap->Load(pStorage.get(), argv[1], IStorage::TYPE_ABSOLUTE))
 	{
-		dbg_msg("map_optimize", "Failed to open source file.");
+		log_error(TOOL_NAME, "Failed to open source file '%s'.", argv[1]);
 		return -1;
 	}
 
 	CDataFileWriter Writer;
 	if(!Writer.Open(pStorage.get(), aFilename, IStorage::TYPE_ABSOLUTE))
 	{
-		dbg_msg("map_optimize", "Failed to open target file.");
+		log_error(TOOL_NAME, "Failed to open target file '%s'.", aFilename);
 		return -1;
 	}
 
@@ -144,11 +163,11 @@ int main(int argc, const char **argv)
 	std::vector<SMapOptimizeItem> vDataFindHelper;
 
 	// add all items
-	for(int Index = 0, i = 0; Index < Reader.NumItems(); Index++)
+	for(int Index = 0, i = 0; Index < pMap->NumItems(); Index++)
 	{
 		int Type, Id;
 		CUuid Uuid;
-		void *pPtr = Reader.GetItem(Index, &Type, &Id, &Uuid);
+		void *pPtr = pMap->GetItem(Index, &Type, &Id, &Uuid);
 
 		// Filter ITEMTYPE_EX items, they will be automatically added again.
 		if(Type == ITEMTYPE_EX)
@@ -159,7 +178,15 @@ int main(int argc, const char **argv)
 		// for all layers, check if it uses a image and set the corresponding flag
 		if(Type == MAPITEMTYPE_LAYER)
 		{
+			// bestclient
+			const int LayerSize = pMap->GetItemSize(Index);
+			if(LayerSize < (int)sizeof(CMapItemLayer))
+				return -1;
 			CMapItemLayer *pLayer = (CMapItemLayer *)pPtr;
+			if((pLayer->m_Type == LAYERTYPE_TILES && LayerSize < (int)sizeof(CMapItemLayerTilemap_v2)) ||
+				(pLayer->m_Type == LAYERTYPE_QUADS && LayerSize < (int)(sizeof(CMapItemLayerQuads) - sizeof(CMapItemLayerQuads::m_aName))))
+				return -1;
+			// bestclient
 			if(pLayer->m_Type == LAYERTYPE_TILES)
 			{
 				CMapItemLayerTilemap *pTLayer = (CMapItemLayerTilemap *)pLayer;
@@ -167,23 +194,18 @@ int main(int argc, const char **argv)
 				{
 					aImageFlags[pTLayer->m_Image] |= 1;
 					// check tiles that are used in this image
-					unsigned int DataSize = Reader.GetDataSize(pTLayer->m_Data);
-					void *pTiles = Reader.GetData(pTLayer->m_Data);
-
-					if(DataSize >= (size_t)pTLayer->m_Width * pTLayer->m_Height * sizeof(CTile))
+					const CTile *pTiles = static_cast<const CTile *>(pMap->GetData(pTLayer->m_Data));
+					// bestclient
+					if(!pTiles || pTLayer->m_Width <= 0 || pTLayer->m_Height <= 0 ||
+						(int64_t)pTLayer->m_Width * pTLayer->m_Height > pMap->GetDataSize(pTLayer->m_Data) / (int)sizeof(CTile))
+						return -1;
+					for(int Tile = 0; Tile < pTLayer->m_Width * pTLayer->m_Height; ++Tile)
 					{
-						for(int y = 0; y < pTLayer->m_Height; ++y)
-						{
-							for(int x = 0; x < pTLayer->m_Width; ++x)
-							{
-								int TileIndex = ((CTile *)pTiles)[y * pTLayer->m_Width + x].m_Index;
-								if(TileIndex > 0)
-								{
-									aaImageTiles[pTLayer->m_Image][TileIndex] = true;
-								}
-							}
-						}
+						const int TileIndex = pTiles[Tile].m_Index;
+						if(TileIndex > 0)
+							aaImageTiles[pTLayer->m_Image][TileIndex] = true;
 					}
+					// bestclient
 				}
 			}
 			else if(pLayer->m_Type == LAYERTYPE_QUADS)
@@ -197,9 +219,25 @@ int main(int argc, const char **argv)
 		}
 		else if(Type == MAPITEMTYPE_IMAGE)
 		{
-			CMapItemImage_v2 *pImg = (CMapItemImage_v2 *)pPtr;
+			// bestclient
+			if(i >= (int)MAX_MAPIMAGES || pMap->GetItemSize(Index) < (int)sizeof(CMapItemImage))
+			{
+				log_error(TOOL_NAME, "Invalid image item %d", i);
+				return -1;
+			}
+			auto *pImg = static_cast<CMapItemImage *>(pPtr);
+			// bestclient
 			if(!pImg->m_External && pImg->m_Version < 2)
 			{
+				// bestclient
+				if(pImg->m_Width <= 0 || pImg->m_Height <= 0 || !pMap->GetData(pImg->m_ImageData) ||
+					(int64_t)pImg->m_Width * pImg->m_Height > pMap->GetDataSize(pImg->m_ImageData) / 4 ||
+					!pMap->GetDataString(pImg->m_ImageName))
+				{
+					log_error(TOOL_NAME, "Invalid embedded image %d", i);
+					return -1;
+				}
+				// bestclient
 				SMapOptimizeItem Item;
 				Item.m_pImage = pImg;
 				Item.m_Index = i;
@@ -212,16 +250,20 @@ int main(int argc, const char **argv)
 			++i;
 		}
 
-		int Size = Reader.GetItemSize(Index);
+		int Size = pMap->GetItemSize(Index);
 		Writer.AddItem(Type, Id, Size, pPtr, &Uuid);
 	}
 
 	// add all data
-	for(int Index = 0; Index < Reader.NumData(); Index++)
+	for(int Index = 0; Index < pMap->NumData(); Index++)
 	{
 		bool DeletePtr = false;
-		void *pPtr = Reader.GetData(Index);
-		int Size = Reader.GetDataSize(Index);
+		void *pPtr = pMap->GetData(Index);
+		int Size = pMap->GetDataSize(Index);
+		// bestclient
+		if(!pPtr || Size <= 0)
+			return -1;
+		// bestclient
 		auto MapDataItemIterator = std::find_if(vDataFindHelper.begin(), vDataFindHelper.end(), [Index](const SMapOptimizeItem &Other) -> bool { return Other.m_Data == Index || Other.m_Text == Index; });
 		if(MapDataItemIterator != vDataFindHelper.end())
 		{
@@ -235,6 +277,10 @@ int main(int argc, const char **argv)
 				// optimize embedded images
 				// use a new pointer, to be safe, when using the original image data
 				void *pNewPtr = malloc(Size);
+				// bestclient
+				if(!pNewPtr)
+					return -1;
+				// bestclient
 				mem_copy(pNewPtr, pPtr, Size);
 				pPtr = pNewPtr;
 				uint8_t *pImgBuff = (uint8_t *)pPtr;
@@ -296,13 +342,15 @@ int main(int argc, const char **argv)
 			else if(MapDataItemIterator->m_Text == Index)
 			{
 				char *pImgName = (char *)pPtr;
-				uint8_t *pImgBuff = (uint8_t *)Reader.GetData(MapDataItemIterator->m_Data);
-				int ImgSize = Reader.GetDataSize(MapDataItemIterator->m_Data);
+				uint8_t *pImgBuff = (uint8_t *)pMap->GetData(MapDataItemIterator->m_Data);
 
 				char aSHA256Str[SHA256_MAXSTRSIZE];
 				// This is the important function, that calculates the SHA256 in a special way
 				// Please read the comments inside the functions to understand it
-				GetImageSHA256(pImgBuff, ImgSize, Width, Height, aSHA256Str, sizeof(aSHA256Str));
+				// bestclient
+				if(!GetImageSHA256(pImgBuff, Width * Height * 4, Width, Height, aSHA256Str, sizeof(aSHA256Str)))
+					return -1;
+				// bestclient
 
 				char aNewName[IO_MAX_PATH_LENGTH];
 				int StrLen = str_format(aNewName, std::size(aNewName), "%s_cut_%s", pImgName, aSHA256Str);
@@ -310,6 +358,10 @@ int main(int argc, const char **argv)
 				DeletePtr = true;
 				// make the new name ready
 				char *pNewPtr = (char *)malloc(StrLen + 1);
+				// bestclient
+				if(!pNewPtr)
+					return -1;
+				// bestclient
 				str_copy(pNewPtr, aNewName, StrLen + 1);
 				pPtr = pNewPtr;
 				Size = StrLen + 1;
@@ -322,7 +374,7 @@ int main(int argc, const char **argv)
 			free(pPtr);
 	}
 
-	Reader.Close();
+	pMap->Unload();
 	Writer.Finish();
 
 	return 0;

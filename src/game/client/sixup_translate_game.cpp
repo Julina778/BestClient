@@ -1,4 +1,5 @@
-#include <base/system.h>
+#include <base/dbg.h>
+#include <base/str.h>
 
 #include <engine/shared/protocol7.h>
 
@@ -7,6 +8,10 @@
 #include <game/client/gameclient.h>
 #include <game/gamecore.h>
 #include <game/localization.h>
+
+// bestclient
+#include <vector>
+// bestclient
 
 enum
 {
@@ -26,7 +31,9 @@ static int GetStrTeam7(int Team, bool Teamplay)
 			return STR_TEAM_BLUE;
 	}
 	else if(Team == 0)
+	{
 		return STR_TEAM_GAME;
+	}
 
 	return STR_TEAM_SPECTATORS;
 }
@@ -222,12 +229,24 @@ void *CGameClient::TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn)
 	{
 		protocol7::CNetMsg_Sv_Team *pMsg7 = (protocol7::CNetMsg_Sv_Team *)pRawMsg;
 
+		if(pMsg7->m_ClientId < 0 || pMsg7->m_ClientId >= MAX_CLIENTS)
+		{
+			dbg_msg("sixup", "Sv_Team got invalid ClientId: %d", pMsg7->m_ClientId);
+			return nullptr;
+		}
+
 		if(Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		{
 			m_aClients[pMsg7->m_ClientId].m_Team = pMsg7->m_Team;
 			m_pClient->m_TranslationContext.m_aClients[pMsg7->m_ClientId].m_Team = pMsg7->m_Team;
 			if(m_aClients[pMsg7->m_ClientId].m_Active)
 				m_aClients[pMsg7->m_ClientId].UpdateRenderInfo();
+
+			// if(pMsg7->m_ClientId == m_LocalClientId)
+			// {
+			// 	m_TeamCooldownTick = pMsg7->m_CooldownTick;
+			// 	m_TeamChangeTime = Client()->LocalTime();
+			// }
 		}
 
 		if(Conn != g_Config.m_ClDummy)
@@ -359,17 +378,24 @@ void *CGameClient::TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn)
 	else if(*pMsgId == protocol7::NETMSGTYPE_SV_VOTEOPTIONLISTADD)
 	{
 		::CNetMsg_Sv_VoteOptionListAdd *pMsg = (::CNetMsg_Sv_VoteOptionListAdd *)s_aRawMsg;
-		int NumOptions = pUnpacker->GetInt();
+		// bestclient
+		const int NumOptions = pUnpacker->GetInt();
+		if(pUnpacker->Error() || NumOptions < 0 || NumOptions > pUnpacker->CompleteSize())
+			return nullptr;
 		if(NumOptions > 14)
 		{
+			std::vector<const char *> vpDescriptions;
+			vpDescriptions.reserve(NumOptions);
 			for(int i = 0; i < NumOptions; i++)
 			{
 				const char *pDescription = pUnpacker->GetString(CUnpacker::SANITIZE_CC);
 				if(pUnpacker->Error())
-					continue;
-
-				m_Voting.AddOption(pDescription);
+					return nullptr;
+				vpDescriptions.push_back(pDescription);
 			}
+			for(const char *pDescription : vpDescriptions)
+				m_Voting.AddOption(pDescription);
+			// bestclient
 			// 0.7 can send more vote options than
 			// the 0.6 protocol fit
 			// in that case we do not translate it but just
@@ -380,8 +406,10 @@ void *CGameClient::TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn)
 		for(int i = 0; i < NumOptions; i++)
 		{
 			const char *pDescription = pUnpacker->GetString(CUnpacker::SANITIZE_CC);
+			// bestclient
 			if(pUnpacker->Error())
-				continue;
+				return nullptr;
+			// bestclient
 
 			pMsg->m_NumOptions++;
 			switch(i)
@@ -532,6 +560,10 @@ void *CGameClient::TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn)
 		str_copy(Client.m_aName, pMsg7->m_pName);
 		str_copy(Client.m_aClan, pMsg7->m_pClan);
 		Client.m_Country = pMsg7->m_Country;
+		if(!in_range(Client.m_Country, CountryCode::MINIMUM, CountryCode::MAXIMUM))
+		{
+			Client.m_Country = CountryCode::DEFAULT;
+		}
 		ApplySkin7InfoFromGameMsg(pMsg7, pMsg7->m_ClientId, Conn);
 		if(m_pClient->m_TranslationContext.m_aLocalClientId[Conn] == -1)
 			return nullptr;
@@ -578,7 +610,8 @@ void *CGameClient::TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn)
 		protocol7::CNetMsg_Sv_KillMsg *pMsg7 = (protocol7::CNetMsg_Sv_KillMsg *)pRawMsg;
 		::CNetMsg_Sv_KillMsg *pMsg = (::CNetMsg_Sv_KillMsg *)s_aRawMsg;
 
-		pMsg->m_Killer = pMsg7->m_Killer;
+		// 0.7 uses -1 and -2 for deaths without a killer, 0.6 uses the victim itself
+		pMsg->m_Killer = pMsg7->m_Killer < 0 ? pMsg7->m_Victim : pMsg7->m_Killer;
 		pMsg->m_Victim = pMsg7->m_Victim;
 		pMsg->m_Weapon = pMsg7->m_Weapon;
 		pMsg->m_ModeSpecial = pMsg7->m_ModeSpecial;

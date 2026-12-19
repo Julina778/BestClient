@@ -3,6 +3,7 @@
 #include <base/log.h>
 
 #include <engine/demo.h>
+#include <engine/shared/config.h>
 #include <engine/sound.h>
 
 #include <game/client/components/camera.h>
@@ -19,6 +20,8 @@ CMapSounds::CMapSounds()
 
 void CMapSounds::Play(int Channel, int SoundId)
 {
+	if(!SoundEnabled())
+		return;
 	if(SoundId < 0 || SoundId >= m_Count)
 		return;
 
@@ -27,10 +30,21 @@ void CMapSounds::Play(int Channel, int SoundId)
 
 void CMapSounds::PlayAt(int Channel, int SoundId, vec2 Position)
 {
+	if(!SoundEnabled())
+		return;
 	if(SoundId < 0 || SoundId >= m_Count)
 		return;
 
 	GameClient()->m_Sounds.PlaySampleAt(Channel, m_aSounds[SoundId], 0, 1.0f, Position);
+}
+
+void CMapSounds::StopAll()
+{
+	for(auto &Source : m_vSourceQueue)
+	{
+		Sound()->StopVoice(Source.m_Voice);
+		Source.m_Voice = ISound::CVoiceHandle();
+	}
 }
 
 void CMapSounds::OnMapLoad()
@@ -52,6 +66,14 @@ void CMapSounds::OnMapLoad()
 	bool ShowWarning = false;
 	for(int i = 0; i < m_Count; i++)
 	{
+		// bestclient
+		if(pMap->GetItemSize(Start + i) < (int)sizeof(CMapItemSound))
+		{
+			ShowWarning = true;
+			m_aSounds[i] = -1;
+			continue;
+		}
+		// bestclient
 		CMapItemSound *pSound = (CMapItemSound *)pMap->GetItem(Start + i);
 		const char *pName = pMap->GetDataString(pSound->m_SoundName);
 		if(pName == nullptr || pName[0] == '\0')
@@ -60,6 +82,7 @@ void CMapSounds::OnMapLoad()
 			{
 				log_error("mapsounds", "Failed to load map sound %d: failed to load name.", i);
 				ShowWarning = true;
+				m_aSounds[i] = -1;
 				continue;
 			}
 			pName = "(error)";
@@ -79,6 +102,7 @@ void CMapSounds::OnMapLoad()
 			{
 				log_error("mapsounds", "Failed to load map sound %d: failed to load data.", i);
 				ShowWarning = true;
+				m_aSounds[i] = -1;
 				continue;
 			}
 			const int SoundDataSize = pMap->GetDataSize(pSound->m_SoundData);
@@ -117,7 +141,7 @@ void CMapSounds::OnMapLoad()
 			if(!pSources)
 				continue;
 
-			const size_t NumSources = minimum<size_t>(pSoundLayer->m_NumSources, Layers()->Map()->GetDataSize(pSoundLayer->m_Data) / sizeof(CSoundSource));
+			const size_t NumSources = std::min((size_t)pSoundLayer->m_NumSources, (size_t)Layers()->Map()->GetDataSize(pSoundLayer->m_Data) / sizeof(CSoundSource));
 			for(size_t SourceIndex = 0; SourceIndex < NumSources; SourceIndex++)
 			{
 				CSourceQueueEntry Source;
@@ -136,7 +160,7 @@ void CMapSounds::OnRender()
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
 
-	bool DemoPlayerPaused = Client()->State() == IClient::STATE_DEMOPLAYBACK && DemoPlayer()->BaseInfo()->m_Paused;
+	const bool DemoPlayerPaused = GameClient()->IsDemoPlaybackPaused();
 
 	// enqueue sounds
 	for(auto &Source : m_vSourceQueue)
@@ -236,4 +260,9 @@ void CMapSounds::OnStateChange(int NewState, int OldState)
 {
 	if(NewState < IClient::STATE_ONLINE)
 		Clear();
+}
+
+bool CMapSounds::SoundEnabled()
+{
+	return g_Config.m_SndGame && g_Config.m_SndEnable;
 }

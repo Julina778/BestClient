@@ -1,4 +1,5 @@
 
+#include <base/dbg.h>
 #include <algorithm>
 #include <engine/console.h>
 #include <engine/graphics.h>

@@ -7,6 +7,7 @@
 
 #include <game/client/prediction/entity.h>
 #include <game/gamecore.h>
+#include <game/race_state.h>
 
 enum
 {
@@ -67,6 +68,7 @@ public:
 	bool Freeze(int Seconds);
 	bool Freeze();
 	bool Unfreeze();
+	void GiveAllWeapons();
 	int Team();
 	bool CanCollide(int ClientId) override;
 	bool SameTeam(int ClientId);
@@ -76,6 +78,12 @@ public:
 	vec2 m_PrevPos;
 	vec2 m_PrevPrevPos;
 	int m_TeleCheckpoint;
+	// bestclient
+	int m_PracticePainEnd = -1;
+	bool m_TeleGunTeleport = false;
+	bool m_IsBlueTeleGunTeleport = false;
+	vec2 m_TeleGunPos{};
+	// bestclient
 
 	int m_TileIndex;
 	int m_TileFIndex;
@@ -139,6 +147,9 @@ public:
 	CNetObj_PlayerInput *LatestInput() { return &m_LatestInput; }
 
 	bool m_SkinStealReady;
+	// antiping
+	void AntiPingInterference(int ClientId, bool DisallowReset = false, bool HasToBeUnfrozen = false);
+	bool IsInterfering() const { return m_Interfering; }
 
 private:
 	// weapon info
@@ -175,7 +186,7 @@ private:
 
 	// DDRace
 
-	static bool IsSwitchActiveCb(int Number, void *pUser);
+	static bool IsSwitchActiveCb(unsigned char Number, void *pUser);
 	void HandleTiles(int Index);
 	void HandleSkippableTiles(int Index);
 	void DDRaceTick();
@@ -186,6 +197,8 @@ private:
 
 	int m_LastWeaponSwitchTick;
 	int m_LastTuneZoneTick;
+
+	bool m_Interfering;
 };
 
 #endif

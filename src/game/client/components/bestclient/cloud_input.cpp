@@ -46,11 +46,11 @@ bool CCloudInput::CheckNewInput(const CControls &Controls)
 		CNetObj_PlayerInput NextInput = Controls.m_aInputData[Dummy];
 		if(Dummy == g_Config.m_ClDummy)
 		{
-			NextInput.m_Direction = 0;
-			if(Controls.m_aInputDirectionLeft[Dummy] && !Controls.m_aInputDirectionRight[Dummy])
-				NextInput.m_Direction = -1;
-			if(!Controls.m_aInputDirectionLeft[Dummy] && Controls.m_aInputDirectionRight[Dummy])
-				NextInput.m_Direction = 1;
+			const bool LeftPressed = Controls.m_aInputDirectionLeft[Dummy] != 0;
+			const bool RightPressed = Controls.m_aInputDirectionRight[Dummy] != 0;
+			NextInput.m_Direction = GameClient()->m_SnapTap.ResolveMovementDirection(Dummy, LeftPressed, RightPressed, false);
+			if(g_Config.m_BcInputDebounce && NextInput.m_Direction == 0 && Controls.m_aInputDebounce[Dummy].m_Direction && Controls.IsInputDebounceAllowed())
+				NextInput.m_Direction = Controls.m_aInputDebounce[Dummy].m_Direction;
 		}
 
 		if(m_aInput[Dummy].m_Direction != NextInput.m_Direction)
@@ -84,17 +84,17 @@ void CCloudInput::ApplyOffset(const CGameClient &GameClient, int ClientId, int &
 {
 	if(!IsActive())
 		return;
-	if(!GameClient.IsFastInputLocalClient(ClientId) && !g_Config.m_BcCloudInputOthers)
+	if(!GameClient.IsFastInputLocalClient(ClientId) && (!g_Config.m_BcCloudInputOthers || !GameClient.m_ReceivedPreInput))
 		return;
 
-	const float TotalSmoothTick = (Tick - 1) + Intra + Amount();
-	Tick = (int)TotalSmoothTick + 1;
-	Intra = TotalSmoothTick - (int)TotalSmoothTick;
-	if(Intra < 0.0f && Tick > 0)
-	{
-		Tick -= 1;
-		Intra += 1.0f;
-	}
+	const float Offset = GameClient.IsFastInputLocalClient(ClientId) ? Amount() : (float)OthersTickOffset();
+	if(Offset <= 0.0f)
+		return;
+
+	const float ShiftedIntra = Intra + Offset;
+	const int WholeTicks = (int)std::floor(ShiftedIntra);
+	Tick += WholeTicks;
+	Intra = ShiftedIntra - WholeTicks;
 }
 
 bool CCloudInput::TryGetPredPos(const CGameClient &GameClient, int ClientId, int Tick, float Intra, vec2 &OutPos) const
@@ -102,10 +102,11 @@ bool CCloudInput::TryGetPredPos(const CGameClient &GameClient, int ClientId, int
 	if(!IsActive() || Tick <= 0)
 		return false;
 
-	const int MaxTick = GameClient.Client()->PredGameTick(g_Config.m_ClDummy) + SelfTickOffset();
-	if(GameClient.m_aClients[ClientId].m_aPredTick[(Tick - 1) % 200] != Tick - 1 ||
-		GameClient.m_aClients[ClientId].m_aPredTick[Tick % 200] != Tick ||
-		GameClient.m_aClients[ClientId].m_aPredTick[Tick % 200] > MaxTick)
+	const int TickOffset = GameClient.IsFastInputLocalClient(ClientId) ? SelfTickOffset() : OthersTickOffset();
+	const int MaxTick = GameClient.Client()->PredGameTick(g_Config.m_ClDummy) + TickOffset;
+	if(Tick > MaxTick ||
+		GameClient.m_aClients[ClientId].m_aPredTick[(Tick - 1) % 200] != Tick - 1 ||
+		GameClient.m_aClients[ClientId].m_aPredTick[Tick % 200] != Tick)
 		return false;
 
 	OutPos = mix(GameClient.m_aClients[ClientId].m_aPredPos[(Tick - 1) % 200], GameClient.m_aClients[ClientId].m_aPredPos[Tick % 200], Intra);

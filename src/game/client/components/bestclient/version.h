@@ -6,4 +6,8 @@
 #define BESTCLIENT_VERSIONNR 100
 #define BESTCLIENT_VERSION "2.3 stable-beta(AL)"
 
+#ifndef BESTCLIENT_OFFICIAL_CODE
+#define BESTCLIENT_OFFICIAL_CODE ""
+#endif
+
 #endif

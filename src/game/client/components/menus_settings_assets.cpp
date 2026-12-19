@@ -1,17 +1,19 @@
 #include "menus.h"
 
+#include <base/dbg.h>
 #include <base/log.h>
 #include <base/str.h>
-#include <base/system.h>
+#include <base/time.h>
 
-#include <game/mapitems.h>
-
-#include <engine/font_icons.h>
 #include <engine/config.h>
+#include <engine/font_icons.h>
 #include <engine/shared/config.h>
 #include <engine/storage.h>
 #include <engine/textrender.h>
 
+// bestclient
+#include <game/client/components/bestclient/better_preview.h>
+// bestclient
 #include <generated/client_data.h>
 
 #include <game/client/gameclient.h>
@@ -46,101 +48,6 @@ enum
 	NUMBER_OF_ASSETS_TABS = 9,
 };
 
-void CMenus::LoadEntities(SCustomEntities *pEntitiesItem, void *pUser)
-{
-	auto *pRealUser = (SMenuAssetScanUser *)pUser;
-	auto *pThis = (CMenus *)pRealUser->m_pUser;
-
-	char aPath[IO_MAX_PATH_LENGTH];
-	if(str_comp(pEntitiesItem->m_aName, "default") == 0)
-	{
-		for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
-		{
-			str_format(aPath, sizeof(aPath), "editor/entities_clear/%s.png", gs_apModEntitiesNames[i]);
-			pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-			if(!pEntitiesItem->m_RenderTexture.IsValid() || pEntitiesItem->m_RenderTexture.IsNullTexture())
-				pEntitiesItem->m_RenderTexture = pEntitiesItem->m_aImages[i].m_Texture;
-		}
-	}
-	else
-	{
-		// Cache the flat-file fallback so packs without per-gametype variants don't get re-uploaded to the GPU MAP_IMAGE_MOD_TYPE_COUNT times.
-		IGraphics::CTextureHandle FallbackTexture;
-		bool FallbackAttempted = false;
-		for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
-		{
-			str_format(aPath, sizeof(aPath), "assets/entities/%s/%s.png", pEntitiesItem->m_aName, gs_apModEntitiesNames[i]);
-			pEntitiesItem->m_aImages[i].m_Texture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-			if(pEntitiesItem->m_aImages[i].m_Texture.IsNullTexture())
-			{
-				if(!FallbackAttempted)
-				{
-					str_format(aPath, sizeof(aPath), "assets/entities/%s.png", pEntitiesItem->m_aName);
-					FallbackTexture = pThis->Graphics()->LoadTexture(aPath, IStorage::TYPE_ALL);
-					FallbackAttempted = true;
-				}
-				pEntitiesItem->m_aImages[i].m_Texture = FallbackTexture;
-			}
-			if(!pEntitiesItem->m_RenderTexture.IsValid() || pEntitiesItem->m_RenderTexture.IsNullTexture())
-				pEntitiesItem->m_RenderTexture = pEntitiesItem->m_aImages[i].m_Texture;
-		}
-	}
-}
-
-int CMenus::EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser)
-{
-	auto *pRealUser = (SMenuAssetScanUser *)pUser;
-	auto *pThis = (CMenus *)pRealUser->m_pUser;
-
-	auto Exists = [&](const char *pItemName) {
-		for(const auto &Item : pThis->m_vEntitiesList)
-		{
-			if(str_comp(Item.m_aName, pItemName) == 0)
-				return true;
-		}
-		return false;
-	};
-
-	if(IsDir)
-	{
-		if(pName[0] == '.')
-			return 0;
-
-		// default is reserved
-		if(str_comp(pName, "default") == 0)
-			return 0;
-		if(Exists(pName))
-			return 0;
-
-		SCustomEntities EntitiesItem;
-		str_copy(EntitiesItem.m_aName, pName);
-		CMenus::LoadEntities(&EntitiesItem, pUser);
-		pThis->m_vEntitiesList.push_back(EntitiesItem);
-	}
-	else
-	{
-		if(str_endswith(pName, ".png"))
-		{
-			char aName[IO_MAX_PATH_LENGTH];
-			str_truncate(aName, sizeof(aName), pName, str_length(pName) - 4);
-			// default is reserved
-			if(str_comp(aName, "default") == 0)
-				return 0;
-			if(Exists(aName))
-				return 0;
-
-			SCustomEntities EntitiesItem;
-			str_copy(EntitiesItem.m_aName, aName);
-			CMenus::LoadEntities(&EntitiesItem, pUser);
-			pThis->m_vEntitiesList.push_back(EntitiesItem);
-		}
-	}
-
-	pRealUser->m_LoadedFunc();
-
-	return 0;
-}
-
 template<typename TName>
 static void LoadAsset(TName *pAssetItem, const char *pAssetName, IGraphics *pGraphics)
 {
@@ -163,19 +70,9 @@ static void LoadAsset(TName *pAssetItem, const char *pAssetName, IGraphics *pGra
 }
 
 template<typename TName>
-static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TName> &vAssetList, const char *pAssetName, IGraphics *pGraphics, void *pUser)
+static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TName> &vAssetList, const char *pAssetName, IGraphics *pGraphics, void *pUser, bool LoadPreview)
 {
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
-
-	auto Exists = [&](const char *pItemName) {
-		for(const auto &Item : vAssetList)
-		{
-			if(str_comp(Item.m_aName, pItemName) == 0)
-				return true;
-		}
-		return false;
-	};
-
 	if(IsDir)
 	{
 		if(pName[0] == '.')
@@ -184,12 +81,11 @@ static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TNam
 		// default is reserved
 		if(str_comp(pName, "default") == 0)
 			return 0;
-		if(Exists(pName))
-			return 0;
 
 		TName AssetItem;
 		str_copy(AssetItem.m_aName, pName);
-		LoadAsset(&AssetItem, pAssetName, pGraphics);
+		if(LoadPreview)
+			LoadAsset(&AssetItem, pAssetName, pGraphics);
 		vAssetList.push_back(AssetItem);
 	}
 	else
@@ -201,12 +97,11 @@ static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TNam
 			// default is reserved
 			if(str_comp(aName, "default") == 0)
 				return 0;
-			if(Exists(aName))
-				return 0;
 
 			TName AssetItem;
 			str_copy(AssetItem.m_aName, aName);
-			LoadAsset(&AssetItem, pAssetName, pGraphics);
+			if(LoadPreview)
+				LoadAsset(&AssetItem, pAssetName, pGraphics);
 			vAssetList.push_back(AssetItem);
 		}
 	}
@@ -216,12 +111,19 @@ static int AssetScan(const char *pName, int IsDir, int DirType, std::vector<TNam
 	return 0;
 }
 
+int CMenus::EntitiesScan(const char *pName, int IsDir, int DirType, void *pUser) // bestclient
+{
+	auto *pRealUser = static_cast<SMenuAssetScanUser *>(pUser);
+	auto *pThis = static_cast<CMenus *>(pRealUser->m_pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vEntitiesList, "entities", pThis->Graphics(), pUser, false);
+} // bestclient
+
 int CMenus::GameScan(const char *pName, int IsDir, int DirType, void *pUser)
 {
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
 	IGraphics *pGraphics = pThis->Graphics();
-	return AssetScan(pName, IsDir, DirType, pThis->m_vGameList, "game", pGraphics, pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vGameList, "game", pGraphics, pUser, false);
 }
 
 int CMenus::EmoticonsScan(const char *pName, int IsDir, int DirType, void *pUser)
@@ -229,7 +131,7 @@ int CMenus::EmoticonsScan(const char *pName, int IsDir, int DirType, void *pUser
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
 	IGraphics *pGraphics = pThis->Graphics();
-	return AssetScan(pName, IsDir, DirType, pThis->m_vEmoticonList, "emoticons", pGraphics, pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vEmoticonList, "emoticons", pGraphics, pUser, true);
 }
 
 int CMenus::ParticlesScan(const char *pName, int IsDir, int DirType, void *pUser)
@@ -237,7 +139,7 @@ int CMenus::ParticlesScan(const char *pName, int IsDir, int DirType, void *pUser
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
 	IGraphics *pGraphics = pThis->Graphics();
-	return AssetScan(pName, IsDir, DirType, pThis->m_vParticlesList, "particles", pGraphics, pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vParticlesList, "particles", pGraphics, pUser, true);
 }
 
 int CMenus::HudScan(const char *pName, int IsDir, int DirType, void *pUser)
@@ -245,7 +147,7 @@ int CMenus::HudScan(const char *pName, int IsDir, int DirType, void *pUser)
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
 	IGraphics *pGraphics = pThis->Graphics();
-	return AssetScan(pName, IsDir, DirType, pThis->m_vHudList, "hud", pGraphics, pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vHudList, "hud", pGraphics, pUser, true);
 }
 
 int CMenus::ExtrasScan(const char *pName, int IsDir, int DirType, void *pUser)
@@ -253,7 +155,7 @@ int CMenus::ExtrasScan(const char *pName, int IsDir, int DirType, void *pUser)
 	auto *pRealUser = (SMenuAssetScanUser *)pUser;
 	auto *pThis = (CMenus *)pRealUser->m_pUser;
 	IGraphics *pGraphics = pThis->Graphics();
-	return AssetScan(pName, IsDir, DirType, pThis->m_vExtrasList, "extras", pGraphics, pUser);
+	return AssetScan(pName, IsDir, DirType, pThis->m_vExtrasList, "extras", pGraphics, pUser, true);
 }
 
 static int FavoriteAssetTabFromString(const char *pTab)
@@ -816,28 +718,6 @@ void CMenus::PopupConfirmDeleteAsset()
 	m_DeleteAssetTab = -1;
 }
 
-static void AssetsUnloadEntitiesPreview(CMenus::SCustomEntities &Entity, IGraphics *pGraphics)
-{
-	for(int i = 0; i < MAP_IMAGE_MOD_TYPE_COUNT; ++i)
-	{
-		IGraphics::CTextureHandle &Tex = Entity.m_aImages[i].m_Texture;
-		if(!Tex.IsValid() || Tex.IsNullTexture())
-			continue;
-
-		const int TextureId = Tex.Id();
-		for(int j = i + 1; j < MAP_IMAGE_MOD_TYPE_COUNT; ++j)
-		{
-			if(Entity.m_aImages[j].m_Texture.IsValid() && !Entity.m_aImages[j].m_Texture.IsNullTexture() && Entity.m_aImages[j].m_Texture.Id() == TextureId)
-				Entity.m_aImages[j].m_Texture.Invalidate();
-		}
-		if(Entity.m_RenderTexture.IsValid() && !Entity.m_RenderTexture.IsNullTexture() && Entity.m_RenderTexture.Id() == TextureId)
-			Entity.m_RenderTexture.Invalidate();
-
-		pGraphics->UnloadTexture(&Tex);
-	}
-	Entity.m_RenderTexture.Invalidate();
-}
-
 template<typename TName>
 static void AssetsEraseNamedPreview(std::vector<TName> &vList, IGraphics *pGraphics, const char *pName, bool UnloadTexture)
 {
@@ -856,19 +736,8 @@ static void AssetsEraseNamedPreview(std::vector<TName> &vList, IGraphics *pGraph
 
 void CMenus::RemoveCustomAssetFromList(int Tab, const char *pName)
 {
-	if(Tab == ASSETS_TAB_ENTITIES)
-	{
-		for(auto It = m_vEntitiesList.begin(); It != m_vEntitiesList.end();)
-		{
-			if(str_comp(It->m_aName, pName) != 0)
-			{
-				++It;
-				continue;
-			}
-			AssetsUnloadEntitiesPreview(*It, Graphics());
-			It = m_vEntitiesList.erase(It);
-		}
-	}
+	if(Tab == ASSETS_TAB_ENTITIES) // bestclient
+		AssetsEraseNamedPreview(m_vEntitiesList, Graphics(), pName, true); // bestclient
 	else if(Tab == ASSETS_TAB_GAME)
 		AssetsEraseNamedPreview(m_vGameList, Graphics(), pName, true);
 	else if(Tab == ASSETS_TAB_EMOTICONS)
@@ -914,15 +783,15 @@ void CMenus::MarkCustomAssetsDeletable(int Tab)
 		MarkList(m_vAudioPackList);
 }
 
-static std::vector<const CMenus::SCustomEntities *> gs_vpSearchEntitiesList;
-static std::vector<const CMenus::SCustomGame *> gs_vpSearchGamesList;
-static std::vector<const CMenus::SCustomEmoticon *> gs_vpSearchEmoticonsList;
-static std::vector<const CMenus::SCustomParticle *> gs_vpSearchParticlesList;
-static std::vector<const CMenus::SCustomHud *> gs_vpSearchHudList;
-static std::vector<const CMenus::SCustomExtras *> gs_vpSearchExtrasList;
-static std::vector<const CMenus::SCustomCursor *> gs_vpSearchCursorList;
-static std::vector<const CMenus::SCustomArrow *> gs_vpSearchArrowList;
-static std::vector<const CMenus::SCustomAudioPack *> gs_vpSearchAudioPackList;
+static std::vector<CMenus::SCustomEntities *> gs_vpSearchEntitiesList;
+static std::vector<CMenus::SCustomGame *> gs_vpSearchGamesList;
+static std::vector<CMenus::SCustomEmoticon *> gs_vpSearchEmoticonsList;
+static std::vector<CMenus::SCustomParticle *> gs_vpSearchParticlesList;
+static std::vector<CMenus::SCustomHud *> gs_vpSearchHudList;
+static std::vector<CMenus::SCustomExtras *> gs_vpSearchExtrasList;
+static std::vector<CMenus::SCustomCursor *> gs_vpSearchCursorList;
+static std::vector<CMenus::SCustomArrow *> gs_vpSearchArrowList;
+static std::vector<CMenus::SCustomAudioPack *> gs_vpSearchAudioPackList;
 
 static size_t gs_aCustomListSize[NUMBER_OF_ASSETS_TABS] = {
 	0,
@@ -932,7 +801,7 @@ static CLineInputBuffered<64> s_aFilterInputs[NUMBER_OF_ASSETS_TABS];
 
 static int s_CurCustomTab = ASSETS_TAB_ENTITIES;
 
-static const CMenus::SCustomItem *GetCustomItem(int CurTab, size_t Index)
+static CMenus::SCustomItem *GetCustomItem(int CurTab, size_t Index)
 {
 	if(CurTab == ASSETS_TAB_ENTITIES)
 		return gs_vpSearchEntitiesList[Index];
@@ -952,8 +821,7 @@ static const CMenus::SCustomItem *GetCustomItem(int CurTab, size_t Index)
 		return gs_vpSearchArrowList[Index];
 	else if(CurTab == ASSETS_TAB_AUDIO)
 		return gs_vpSearchAudioPackList[Index];
-
-	return nullptr;
+	dbg_assert_failed("Invalid CurTab: %d", CurTab);
 }
 
 template<typename TName>
@@ -966,13 +834,35 @@ static void ClearAssetList(std::vector<TName> &vList, IGraphics *pGraphics)
 	vList.clear();
 }
 
+// bestclient
+void CMenus::RefreshGameAssets()
+{
+	ClearAssetList(m_vGameList, Graphics());
+	gs_aInitCustomList[ASSETS_TAB_GAME] = true;
+}
+
+void CMenus::RefreshCatalogAssetList(const char *pCategory)
+{
+	const int Tab = FavoriteAssetTabFromString(pCategory);
+	if(Tab == ASSETS_TAB_GAME)
+		RefreshGameAssets();
+	else if(Tab == ASSETS_TAB_ENTITIES)
+		ClearAssetList(m_vEntitiesList, Graphics());
+	else if(Tab == ASSETS_TAB_EMOTICONS)
+		ClearAssetList(m_vEmoticonList, Graphics());
+	else if(Tab == ASSETS_TAB_PARTICLES)
+		ClearAssetList(m_vParticlesList, Graphics());
+	else
+		return;
+	gs_aInitCustomList[Tab] = true;
+}
+// bestclient
+
 void CMenus::ClearCustomItems(int CurTab)
 {
 	if(CurTab == ASSETS_TAB_ENTITIES)
 	{
-		for(auto &Entity : m_vEntitiesList)
-			AssetsUnloadEntitiesPreview(Entity, Graphics());
-		m_vEntitiesList.clear();
+		ClearAssetList(m_vEntitiesList, Graphics()); // bestclient
 
 		// reload current entities
 		GameClient()->m_MapImages.ChangeEntitiesPath(g_Config.m_ClAssetsEntities);
@@ -1027,6 +917,10 @@ void CMenus::ClearCustomItems(int CurTab)
 		m_vAudioPackList.clear();
 		GameClient()->m_Sounds.Clear();
 	}
+	else
+	{
+		dbg_assert_failed("Invalid CurTab: %d", CurTab);
+	}
 	gs_aInitCustomList[CurTab] = true;
 }
 
@@ -1037,7 +931,6 @@ static void InitAssetList(std::vector<TName> &vAssetList, const char *pAssetPath
 	{
 		TName AssetItem;
 		str_copy(AssetItem.m_aName, "default");
-		AssetItem.m_Deletable = false;
 		LoadAsset(&AssetItem, pAssetName, pGraphics);
 		vAssetList.push_back(AssetItem);
 
@@ -1050,13 +943,13 @@ static void InitAssetList(std::vector<TName> &vAssetList, const char *pAssetPath
 }
 
 template<typename TName>
-static int InitSearchList(std::vector<const TName *> &vpSearchList, std::vector<TName> &vAssetList)
+static int InitSearchList(std::vector<TName *> &vpSearchList, std::vector<TName> &vAssetList)
 {
 	vpSearchList.clear();
 	int ListSize = vAssetList.size();
 	for(int i = 0; i < ListSize; ++i)
 	{
-		const TName *pAsset = &vAssetList[i];
+		TName *pAsset = &vAssetList[i];
 
 		// filter quick search
 		if(!s_aFilterInputs[s_CurCustomTab].IsEmpty() && !str_utf8_find_nocase(pAsset->m_aName, s_aFilterInputs[s_CurCustomTab].GetString()))
@@ -1067,10 +960,9 @@ static int InitSearchList(std::vector<const TName *> &vpSearchList, std::vector<
 	return vAssetList.size();
 }
 
-void CMenus::RenderSettingsCustom(CUIRect MainView)
+void CMenus::RenderSettingsAssets(CUIRect MainView)
 {
 	CUIRect TabBar, CustomList, QuickSearch, DirectoryButton, ReloadButton;
-	static bool s_EntityGamePreview = true;
 	auto SortSearchList = [this](auto &vpSearchList) {
 		std::sort(vpSearchList.begin(), vpSearchList.end(), [this](const auto *pLeft, const auto *pRight) {
 			const bool LeftFavorite = IsFavoriteAsset(s_CurCustomTab, pLeft->m_aName);
@@ -1081,8 +973,27 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		});
 	};
 
+	// bestclient
+	const bool EditorExplore = m_AssetsEditorState.m_Open && m_AssetsEditorState.m_ExploreSide >= 0;
+	static bool s_CatalogOpen = false;
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	constexpr bool ShowCatalog = false;
+#else
+	const bool ShowCatalog = !EditorExplore;
+#endif
+	const auto SetCatalogOpen = [&](bool Open) {
+		if(auto *pActiveInput = CLineInput::GetActiveInput())
+			pActiveInput->Deactivate();
+		Ui()->ClosePopupMenus();
+		Ui()->SetActiveItem(nullptr);
+		s_CatalogOpen = Open;
+	};
 	MainView.HSplitTop(20.0f, &TabBar, &MainView);
-	const float TabWidth = TabBar.w / (float)NUMBER_OF_ASSETS_TABS;
+	const int VisibleAssetTabs = EditorExplore ? ASSETS_TAB_AUDIO : NUMBER_OF_ASSETS_TABS;
+	if(EditorExplore && s_CurCustomTab >= VisibleAssetTabs)
+		s_CurCustomTab = ASSETS_TAB_ENTITIES;
+	const float TabWidth = TabBar.w / (float)VisibleAssetTabs;
+	// bestclient
 	static CButtonContainer s_aPageTabs[NUMBER_OF_ASSETS_TABS] = {};
 	const char *apTabNames[NUMBER_OF_ASSETS_TABS] = {
 		Localize("Entities"),
@@ -1095,16 +1006,26 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		Localize("Arrow"),
 		Localize("Audio")};
 
-	for(int Tab = ASSETS_TAB_ENTITIES; Tab < NUMBER_OF_ASSETS_TABS; ++Tab)
+	// bestclient
+	for(int Tab = ASSETS_TAB_ENTITIES; Tab < VisibleAssetTabs; ++Tab)
 	{
 		CUIRect Button;
 		TabBar.VSplitLeft(TabWidth, &Button, &TabBar);
-		const int Corners = Tab == ASSETS_TAB_ENTITIES ? IGraphics::CORNER_L : (Tab == NUMBER_OF_ASSETS_TABS - 1 ? IGraphics::CORNER_R : IGraphics::CORNER_NONE);
-		if(DoButton_MenuTab(&s_aPageTabs[Tab], apTabNames[Tab], s_CurCustomTab == Tab, &Button, Corners, nullptr, nullptr, nullptr, nullptr, 4.0f))
+		const int Corners = Tab == ASSETS_TAB_ENTITIES ? IGraphics::CORNER_L : (Tab == VisibleAssetTabs - 1 ? IGraphics::CORNER_R : IGraphics::CORNER_NONE);
+		const bool CatalogOpen = ShowCatalog && s_CatalogOpen;
+		if(DoButton_MenuTab(&s_aPageTabs[Tab], apTabNames[Tab], !CatalogOpen && s_CurCustomTab == Tab, &Button, Corners, nullptr, nullptr, nullptr, nullptr, 4.0f))
 		{
+			if(CatalogOpen)
+				SetCatalogOpen(false);
 			s_CurCustomTab = Tab;
 		}
 	}
+	if(ShowCatalog && s_CatalogOpen)
+	{
+		m_AssetCatalog.Render(*this, MainView);
+		return;
+	}
+	// bestclient
 
 	auto LoadStartTime = time_get_nanoseconds();
 	SMenuAssetScanUser User;
@@ -1117,11 +1038,8 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 	{
 		if(m_vEntitiesList.empty())
 		{
-			SCustomEntities EntitiesItem;
-			str_copy(EntitiesItem.m_aName, "default");
-			EntitiesItem.m_Deletable = false;
-			LoadEntities(&EntitiesItem, &User);
-			m_vEntitiesList.push_back(EntitiesItem);
+			SCustomEntities &EntitiesItem = m_vEntitiesList.emplace_back(); // bestclient
+			str_copy(EntitiesItem.m_aName, "default"); // bestclient
 
 			// load entities
 			Storage()->ListDirectory(IStorage::TYPE_ALL, "assets/entities", EntitiesScan, &User);
@@ -1172,7 +1090,6 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		{
 			SCustomCursor CursorItem;
 			str_copy(CursorItem.m_aName, "default");
-			CursorItem.m_Deletable = false;
 			LoadCursorPreview(&CursorItem, Graphics());
 			m_vCursorList.push_back(CursorItem);
 
@@ -1196,17 +1113,19 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		{
 			SCustomAudioPack DefaultItem;
 			str_copy(DefaultItem.m_aName, "default");
-			DefaultItem.m_Deletable = false;
 			DefaultItem.m_RenderTexture = IGraphics::CTextureHandle();
 			m_vAudioPackList.push_back(DefaultItem);
 
 			Storage()->ListDirectory(IStorage::TYPE_SAVE, "assets/audio", AudioPackScan, &User);
-			Storage()->ListDirectory(IStorage::TYPE_SAVE, "audio", AudioPackScan, &User);
 			std::sort(m_vAudioPackList.begin(), m_vAudioPackList.end());
 			MarkCustomAssetsDeletable(ASSETS_TAB_AUDIO);
 		}
 		if(m_vAudioPackList.size() != gs_aCustomListSize[s_CurCustomTab])
 			gs_aInitCustomList[s_CurCustomTab] = true;
+	}
+	else
+	{
+		dbg_assert_failed("Invalid s_CurCustomTab: %d", s_CurCustomTab);
 	}
 
 	MainView.HSplitTop(10.0f, nullptr, &MainView);
@@ -1218,18 +1137,7 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		int ListSize = 0;
 		if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
 		{
-			gs_vpSearchEntitiesList.clear();
-			ListSize = m_vEntitiesList.size();
-			for(int i = 0; i < ListSize; ++i)
-			{
-				const SCustomEntities *pEntity = &m_vEntitiesList[i];
-
-				// filter quick search
-				if(!s_aFilterInputs[s_CurCustomTab].IsEmpty() && !str_utf8_find_nocase(pEntity->m_aName, s_aFilterInputs[s_CurCustomTab].GetString()))
-					continue;
-
-				gs_vpSearchEntitiesList.push_back(pEntity);
-			}
+			ListSize = InitSearchList(gs_vpSearchEntitiesList, m_vEntitiesList); // bestclient
 			SortSearchList(gs_vpSearchEntitiesList);
 		}
 		else if(s_CurCustomTab == ASSETS_TAB_GAME)
@@ -1280,18 +1188,39 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 	float Margin = 10;
 	float TextureWidth = 150;
 	float TextureHeight = 150;
+	// bestclient
+	const bool BetterPreview = g_Config.m_BcBetterPreview != 0;
+	const bool BetterPreviewEntities = BetterPreview && s_CurCustomTab == ASSETS_TAB_ENTITIES;
+	const bool BetterPreviewGunpacks = BetterPreview && s_CurCustomTab == ASSETS_TAB_GAME;
+	// bestclient
 
 	size_t SearchListSize = 0;
-	bool SkipSelectionBecauseDelete = false;
 
 	if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
 	{
 		SearchListSize = gs_vpSearchEntitiesList.size();
+		// bestclient
+		if(BetterPreviewEntities)
+		{
+			TextureWidth = 200;
+			TextureHeight = 200;
+		}
+		// bestclient
 	}
 	else if(s_CurCustomTab == ASSETS_TAB_GAME)
 	{
 		SearchListSize = gs_vpSearchGamesList.size();
-		TextureHeight = 75;
+		// bestclient
+		if(BetterPreviewGunpacks)
+		{
+			TextureWidth = 170;
+			TextureHeight = 210;
+		}
+		else
+		{
+			TextureHeight = 75;
+		}
+		// bestclient
 	}
 	else if(s_CurCustomTab == ASSETS_TAB_EMOTICONS)
 	{
@@ -1312,29 +1241,35 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 	else if(s_CurCustomTab == ASSETS_TAB_CURSOR)
 	{
 		SearchListSize = gs_vpSearchCursorList.size();
+		// bestclient
 		TextureHeight = 64;
 		TextureWidth = 64;
+		// bestclient
 	}
 	else if(s_CurCustomTab == ASSETS_TAB_ARROW)
 	{
 		SearchListSize = gs_vpSearchArrowList.size();
+		// bestclient
 		TextureHeight = 64;
 		TextureWidth = 64;
+		// bestclient
 	}
 	else if(s_CurCustomTab == ASSETS_TAB_AUDIO)
 	{
 		SearchListSize = gs_vpSearchAudioPackList.size();
-		TextureHeight = 0;
-		TextureWidth = 0;
 	}
 
+	// bestclient
+	const float ItemHeight = s_CurCustomTab == ASSETS_TAB_AUDIO ? 28.0f : (BetterPreviewGunpacks ? (TextureHeight + Margin) : (TextureHeight + 15.0f + 10.0f + Margin));
+	// bestclient
+	const int ItemsPerRow = s_CurCustomTab == ASSETS_TAB_AUDIO ? 1 : std::max(1, (int)(CustomList.w / (Margin + TextureWidth)));
+
 	static CListBox s_ListBox;
-	const float ItemHeight = s_CurCustomTab == ASSETS_TAB_AUDIO ? 28.0f : (TextureHeight + 15.0f + 10.0f + Margin);
-	const int ItemsPerRow = s_CurCustomTab == ASSETS_TAB_AUDIO ? 1 : maximum(1, (int)(CustomList.w / (Margin + TextureWidth)));
 	s_ListBox.DoStart(ItemHeight, SearchListSize, ItemsPerRow, 1, OldSelected, &CustomList, false);
+	bool SkipSelectionBecauseDelete = false;
 	for(size_t i = 0; i < SearchListSize; ++i)
 	{
-		const SCustomItem *pItem = GetCustomItem(s_CurCustomTab, i);
+		SCustomItem *pItem = GetCustomItem(s_CurCustomTab, i);
 		if(pItem == nullptr)
 			continue;
 
@@ -1392,6 +1327,14 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 		if(!Item.m_Visible)
 			continue;
 
+		if(!pItem->m_RenderTexture.IsValid()) // bestclient
+		{
+			if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
+				pItem->m_RenderTexture = LoadEntitiesPreview(pItem->m_aName);
+			else if(s_CurCustomTab == ASSETS_TAB_GAME)
+				LoadAsset(pItem, "game", Graphics());
+		} // bestclient
+
 		CUIRect FavoriteButton, DeleteButton;
 		if(s_CurCustomTab == ASSETS_TAB_AUDIO)
 		{
@@ -1422,91 +1365,50 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 			LabelRect.VSplitRight(CanDelete ? 44.0f : 24.0f, &LabelRect, nullptr);
 			Ui()->DoLabel(&LabelRect, pItem->m_aName, 14.0f, TEXTALIGN_ML);
 		}
+		// bestclient
+		else if(BetterPreviewGunpacks)
+		{
+			BestClientBetterPreview::RenderGunpackCard(Graphics(), Ui(), pItem->m_RenderTexture, ItemRect, pItem->m_aName);
+		}
+		// bestclient
 		else
 		{
-		CUIRect TextureRect;
-		ItemRect.HSplitTop(15, &ItemRect, &TextureRect);
-		TextureRect.HSplitTop(10, nullptr, &TextureRect);
-		Ui()->DoLabel(&ItemRect, pItem->m_aName, ItemRect.h - 2, TEXTALIGN_MC);
-		if(s_CurCustomTab == ASSETS_TAB_ENTITIES && s_EntityGamePreview)
-		{
-			const auto *pEntitiesItem = static_cast<const SCustomEntities *>(pItem);
-			IGraphics::CTextureHandle Tex;
-			for(int m = 0; m < MAP_IMAGE_MOD_TYPE_COUNT && !Tex.IsValid(); m++)
-				Tex = pEntitiesItem->m_aImages[m].m_Texture;
-			if(!Tex.IsValid())
-				Tex = pItem->m_RenderTexture;
-
-			if(Tex.IsValid())
+			CUIRect TextureRect;
+			ItemRect.HSplitTop(15, &ItemRect, &TextureRect);
+			TextureRect.HSplitTop(10, nullptr, &TextureRect);
+			Ui()->DoLabel(&ItemRect, pItem->m_aName, ItemRect.h - 2, TEXTALIGN_MC);
+			// bestclient
+			if(BetterPreviewEntities)
+				BestClientBetterPreview::RenderEntities(Graphics(), pItem->m_RenderTexture, TextureRect, TextureWidth);
+			else if(pItem->m_RenderTexture.IsValid())
+			// bestclient
 			{
-				static const int COLS = 7, ROWS = 7;
-				static const unsigned char aLayout[ROWS][COLS] = {
-					{TILE_SOLID, TILE_SOLID, TILE_SOLID, TILE_SOLID, TILE_SOLID, TILE_SOLID, TILE_SOLID},
-					{TILE_SOLID, 0, 0, 0, 0, 0, TILE_NOHOOK},
-					{TILE_SOLID, TILE_FREEZE, 0, 0, 0, 0, TILE_NOHOOK},
-					{TILE_SOLID, 0, TILE_DEATH, 0, TILE_UNFREEZE, 0, TILE_NOHOOK},
-					{TILE_SOLID, 0, 0, 0, 0, TILE_DFREEZE, TILE_NOHOOK},
-					{TILE_SOLID, 0, 0, 0, 0, 0, TILE_NOHOOK},
-					{TILE_NOHOOK, TILE_NOHOOK, TILE_NOHOOK, TILE_NOHOOK, TILE_NOHOOK, TILE_NOHOOK, TILE_NOHOOK},
-				};
-
-				const float TileSize = TextureWidth / (float)COLS;
-				const float OffX = TextureRect.x + (TextureRect.w - TextureWidth) / 2.0f;
-				const float OffY = TextureRect.y + (TextureRect.h - ROWS * TileSize) / 2.0f;
-				const float KInset = 1.5f / 1024.0f;
-				const float KTile = 1.0f / 16.0f;
-
 				Graphics()->WrapClamp();
-				Graphics()->TextureSet(Tex);
+				Graphics()->TextureSet(pItem->m_RenderTexture);
 				Graphics()->QuadsBegin();
 				Graphics()->SetColor(1, 1, 1, 1);
-				for(int r = 0; r < ROWS; r++)
-				{
-					for(int c = 0; c < COLS; c++)
-					{
-						const unsigned char Tile = aLayout[r][c];
-						if(Tile == 0)
-							continue;
-						const int Tx = Tile % 16;
-						const int Ty = Tile / 16;
-						const float U0 = Tx * KTile + KInset;
-						const float V0 = Ty * KTile + KInset;
-						const float U1 = U0 + KTile - KInset * 2;
-						const float V1 = V0 + KTile - KInset * 2;
-						Graphics()->QuadsSetSubset(U0, V0, U1, V1);
-						IGraphics::CQuadItem Q(OffX + c * TileSize, OffY + r * TileSize, TileSize, TileSize);
-						Graphics()->QuadsDrawTL(&Q, 1);
-					}
-				}
+				IGraphics::CQuadItem QuadItem(TextureRect.x + (TextureRect.w - TextureWidth) / 2, TextureRect.y + (TextureRect.h - TextureHeight) / 2, TextureWidth, TextureHeight);
+				Graphics()->QuadsDrawTL(&QuadItem, 1);
 				Graphics()->QuadsEnd();
 				Graphics()->WrapNormal();
 			}
 		}
-		else if(pItem->m_RenderTexture.IsValid())
-		{
-			Graphics()->WrapClamp();
-			Graphics()->TextureSet(pItem->m_RenderTexture);
-			Graphics()->QuadsBegin();
-			Graphics()->SetColor(1, 1, 1, 1);
-			IGraphics::CQuadItem QuadItem(TextureRect.x + (TextureRect.w - TextureWidth) / 2, TextureRect.y + (TextureRect.h - TextureHeight) / 2, TextureWidth, TextureHeight);
-			Graphics()->QuadsDrawTL(&QuadItem, 1);
-			Graphics()->QuadsEnd();
-			Graphics()->WrapNormal();
-		}
-		} // end else (non-audio rendering)
 
 		if(CanDelete)
 		{
-			TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-			TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
-			const float Alpha = Ui()->HotItem() == &pItem->m_DeleteButtonId ? 0.25f : 0.0f;
-			TextRender()->TextColor(ColorRGBA(0.95f, 0.35f, 0.35f, 0.85f + Alpha));
-			SLabelProperties DeleteProps;
-			DeleteProps.m_MaxWidth = DeleteButton.w;
-			Ui()->DoLabel(&DeleteButton, FontIcon::TRASH, 12.0f, TEXTALIGN_MC, DeleteProps);
-			TextRender()->TextColor(TextRender()->DefaultTextColor());
-			TextRender()->SetRenderFlags(0);
-			TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+			if(Ui()->HotItem() == pItem || Ui()->HotItem() == &pItem->m_DeleteButtonId)
+			{
+				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+				TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
+				const float Alpha = Ui()->HotItem() == &pItem->m_DeleteButtonId ? 0.2f : 0.0f;
+				TextRender()->TextColor(ColorRGBA(0.95f, 0.35f, 0.35f, 0.8f + Alpha));
+				SLabelProperties DeleteProps;
+				DeleteProps.m_MaxWidth = DeleteButton.w;
+				Ui()->DoLabel(&DeleteButton, FontIcon::TRASH, 12.0f, TEXTALIGN_MC, DeleteProps);
+				TextRender()->TextColor(TextRender()->DefaultTextColor());
+				TextRender()->SetRenderFlags(0);
+				TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+			}
 
 			if(Ui()->DoButtonLogic(&pItem->m_DeleteButtonId, 0, &DeleteButton, BUTTONFLAG_LEFT))
 			{
@@ -1517,7 +1419,7 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 				str_format(aBuf, sizeof(aBuf), Localize("Are you sure that you want to delete '%s'?"), pItem->m_aName);
 				PopupConfirm(Localize("Delete asset"), aBuf, Localize("Yes"), Localize("No"), &CMenus::PopupConfirmDeleteAsset);
 			}
-			GameClient()->m_Tooltips.DoToolTip(&pItem->m_DeleteButtonId, &DeleteButton, Localize("Delete this asset from your assets directory."));
+			Ui()->DoToolTip(&pItem->m_DeleteButtonId, &DeleteButton, Localize("Delete this asset from your assets directory."));
 		}
 
 		if(DoButton_Favorite(&pItem->m_FavoriteButtonId, pItem, Favorite, &FavoriteButton))
@@ -1527,67 +1429,94 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 			else
 				AddFavoriteAsset(s_CurCustomTab, pItem->m_aName);
 		}
-		GameClient()->m_Tooltips.DoToolTip(&pItem->m_FavoriteButtonId, &FavoriteButton,
+		Ui()->DoToolTip(&pItem->m_FavoriteButtonId, &FavoriteButton,
 			Favorite ? Localize("Click to remove this item from your favorites.") : Localize("Click to add this item to your favorites."));
 	}
 
 	const int NewSelected = s_ListBox.DoEnd();
-	if(OldSelected != NewSelected && NewSelected >= 0 && !SkipSelectionBecauseDelete)
+	// bestclient
+	const bool EditorPick = m_AssetsEditorState.m_Open && m_AssetsEditorState.m_ExploreSide >= 0;
+	const bool EditorPickClicked = EditorPick && s_ListBox.WasItemSelected() && NewSelected >= 0 && !SkipSelectionBecauseDelete;
+	auto ApplyAssetConfig = [this](const SCustomItem *pSelectedItem) {
+		if(pSelectedItem == nullptr || pSelectedItem->m_aName[0] == '\0')
+			return;
+		if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
+		{
+			str_copy(g_Config.m_ClAssetsEntities, pSelectedItem->m_aName);
+			GameClient()->m_MapImages.ChangeEntitiesPath(pSelectedItem->m_aName);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_GAME)
+		{
+			str_copy(g_Config.m_ClAssetGame, pSelectedItem->m_aName);
+			GameClient()->LoadGameSkin(g_Config.m_ClAssetGame);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_EMOTICONS)
+		{
+			str_copy(g_Config.m_ClAssetEmoticons, pSelectedItem->m_aName);
+			GameClient()->LoadEmoticonsSkin(g_Config.m_ClAssetEmoticons);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_PARTICLES)
+		{
+			str_copy(g_Config.m_ClAssetParticles, pSelectedItem->m_aName);
+			GameClient()->LoadParticlesSkin(g_Config.m_ClAssetParticles);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_HUD)
+		{
+			str_copy(g_Config.m_ClAssetHud, pSelectedItem->m_aName);
+			GameClient()->LoadHudSkin(g_Config.m_ClAssetHud);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_EXTRAS)
+		{
+			str_copy(g_Config.m_ClAssetExtras, pSelectedItem->m_aName);
+			GameClient()->LoadExtrasSkin(g_Config.m_ClAssetExtras);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_CURSOR)
+		{
+			str_copy(g_Config.m_ClAssetCursor, pSelectedItem->m_aName);
+			GameClient()->LoadCursorAsset(g_Config.m_ClAssetCursor);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_ARROW)
+		{
+			str_copy(g_Config.m_ClAssetArrow, pSelectedItem->m_aName);
+			GameClient()->LoadArrowAsset(g_Config.m_ClAssetArrow);
+		}
+		else if(s_CurCustomTab == ASSETS_TAB_AUDIO)
+		{
+			str_copy(g_Config.m_SndPack, pSelectedItem->m_aName);
+			GameClient()->m_Sounds.Clear();
+		}
+	};
+	// bestclient
+	if((!EditorPick && OldSelected != NewSelected && NewSelected >= 0 && !SkipSelectionBecauseDelete) || EditorPickClicked)
 	{
 		const SCustomItem *pSelectedItem = GetCustomItem(s_CurCustomTab, NewSelected);
 		if(pSelectedItem != nullptr && pSelectedItem->m_aName[0] != '\0')
 		{
-			if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
+			// bestclient
+			if(m_AssetsEditorState.m_Open && m_AssetsEditorState.m_ExploreSide >= 0)
 			{
-				str_copy(g_Config.m_ClAssetsEntities, pSelectedItem->m_aName);
-				GameClient()->m_MapImages.ChangeEntitiesPath(pSelectedItem->m_aName);
+				if(s_CurCustomTab != ASSETS_TAB_AUDIO)
+					AssetsEditorAssignPickedAsset(m_AssetsEditorState.m_ExploreSide, s_CurCustomTab, pSelectedItem->m_aName);
 			}
-			else if(s_CurCustomTab == ASSETS_TAB_GAME)
-			{
-				str_copy(g_Config.m_ClAssetGame, pSelectedItem->m_aName);
-				GameClient()->LoadGameSkin(g_Config.m_ClAssetGame);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_EMOTICONS)
-			{
-				str_copy(g_Config.m_ClAssetEmoticons, pSelectedItem->m_aName);
-				GameClient()->LoadEmoticonsSkin(g_Config.m_ClAssetEmoticons);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_PARTICLES)
-			{
-				str_copy(g_Config.m_ClAssetParticles, pSelectedItem->m_aName);
-				GameClient()->LoadParticlesSkin(g_Config.m_ClAssetParticles);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_HUD)
-			{
-				str_copy(g_Config.m_ClAssetHud, pSelectedItem->m_aName);
-				GameClient()->LoadHudSkin(g_Config.m_ClAssetHud);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_EXTRAS)
-			{
-				str_copy(g_Config.m_ClAssetExtras, pSelectedItem->m_aName);
-				GameClient()->LoadExtrasSkin(g_Config.m_ClAssetExtras);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_CURSOR)
-			{
-				str_copy(g_Config.m_ClAssetCursor, pSelectedItem->m_aName);
-				GameClient()->LoadCursorAsset(g_Config.m_ClAssetCursor);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_ARROW)
-			{
-				str_copy(g_Config.m_ClAssetArrow, pSelectedItem->m_aName);
-				GameClient()->LoadArrowAsset(g_Config.m_ClAssetArrow);
-			}
-			else if(s_CurCustomTab == ASSETS_TAB_AUDIO)
-			{
-				str_copy(g_Config.m_SndPack, pSelectedItem->m_aName);
-				GameClient()->m_Sounds.Clear();
-			}
+			else
+				ApplyAssetConfig(pSelectedItem);
+			// bestclient
 		}
 	}
 
 	// Quick search
 	MainView.HSplitBottom(ms_ButtonHeight, &MainView, &QuickSearch);
-	QuickSearch.VSplitLeft(220.0f, &QuickSearch, &DirectoryButton);
+	// bestclient
+	constexpr float IconW = 25.0f;
+	constexpr float Gap = 5.0f;
+	constexpr float CatalogW = 125.0f;
+	const bool ShowBetterPreview = s_CurCustomTab == ASSETS_TAB_ENTITIES || s_CurCustomTab == ASSETS_TAB_GAME;
+	const int IconCount = 2 + (ShowBetterPreview ? 1 : 0) + (EditorExplore ? 0 : 1);
+	const float ButtonsW = IconCount * (IconW + Gap) + (ShowCatalog ? CatalogW + Gap : 0.0f);
+	const float DirectoryW = ShowCatalog ? std::clamp(QuickSearch.w * 0.25f, 90.0f, 175.0f) : 175.0f;
+	const float SearchW = std::clamp(QuickSearch.w - ButtonsW - DirectoryW - Gap, 55.0f, 220.0f);
+	QuickSearch.VSplitLeft(SearchW, &QuickSearch, &DirectoryButton);
+	// bestclient
 	QuickSearch.HSplitTop(5.0f, nullptr, &QuickSearch);
 	if(Ui()->DoEditBox_Search(&s_aFilterInputs[s_CurCustomTab], &QuickSearch, 14.0f, !Ui()->IsPopupOpen() && !GameClient()->m_GameConsole.IsActive()))
 	{
@@ -1595,45 +1524,62 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 	}
 
 	DirectoryButton.HSplitTop(5.0f, nullptr, &DirectoryButton);
-
-	if(s_CurCustomTab == ASSETS_TAB_ENTITIES)
+	// bestclient
+	const auto NextButton = [&](float Width) {
+		CUIRect Button;
+		DirectoryButton.VSplitLeft(Gap, nullptr, &DirectoryButton);
+		DirectoryButton.VSplitLeft(Width, &Button, &DirectoryButton);
+		return Button;
+	};
+	if(ShowCatalog)
 	{
-		CUIRect ToggleRect;
-		DirectoryButton.VSplitLeft(10.0f, nullptr, &DirectoryButton);
-		DirectoryButton.VSplitLeft(25.0f, &ToggleRect, &DirectoryButton);
-		DirectoryButton.VSplitLeft(5.0f, nullptr, &DirectoryButton);
-		TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-		TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
-		static CButtonContainer s_EntityPreviewToggleId;
-		if(DoButton_Menu(&s_EntityPreviewToggleId, s_EntityGamePreview ? FontIcon::EYE : FontIcon::IMAGE, s_EntityGamePreview, &ToggleRect))
-			s_EntityGamePreview = !s_EntityGamePreview;
-		TextRender()->SetRenderFlags(0);
-		TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
-		GameClient()->m_Tooltips.DoToolTip(&s_EntityPreviewToggleId, &ToggleRect, Localize("Toggle between game scene preview and raw texture"));
+		const CUIRect CatalogButton = NextButton(CatalogW);
+		static CButtonContainer s_AssetsCatalogButton;
+		if(DoButton_Menu(&s_AssetsCatalogButton, BcLocalize("Assets Catalog"), 0, &CatalogButton))
+			SetCatalogOpen(true);
 	}
-
-	// Right cluster: Assets editor | gap | Assets directory | gap | Reload
-	constexpr float AssetsEditorW = 140.0f;
-	constexpr float AssetsDirectoryW = 140.0f;
-	constexpr float ReloadW = 25.0f;
-	constexpr float RightGap = 10.0f;
-	const float RightClusterW = AssetsEditorW + RightGap + AssetsDirectoryW + RightGap + ReloadW;
-
-	CUIRect RightCluster, AssetsEditorButton;
-	DirectoryButton.VSplitRight(RightClusterW, nullptr, &RightCluster);
-	RightCluster.VSplitRight(ReloadW, &RightCluster, &ReloadButton);
-	RightCluster.VSplitRight(RightGap, &RightCluster, nullptr);
-	RightCluster.VSplitRight(AssetsDirectoryW, &RightCluster, &DirectoryButton);
-	RightCluster.VSplitRight(RightGap, &RightCluster, nullptr);
-	AssetsEditorButton = RightCluster;
-
-	static CButtonContainer s_AssetsEditorButton;
-	if(DoButton_Menu(&s_AssetsEditorButton, Localize("Assets editor"), 0, &AssetsEditorButton))
+	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
+	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
+	if(ShowBetterPreview)
 	{
-		m_AssetsEditorState.m_VisualsEditorOpen = true;
-		m_AssetsEditorState.m_FullscreenOpen = true;
+		const CUIRect ToggleRect = NextButton(IconW);
+		static CButtonContainer s_BetterPreviewToggleId;
+		if(DoButton_Menu(&s_BetterPreviewToggleId, g_Config.m_BcBetterPreview ? FontIcon::EYE : FontIcon::IMAGE, g_Config.m_BcBetterPreview, &ToggleRect))
+			g_Config.m_BcBetterPreview ^= 1;
+		Ui()->DoToolTip(&s_BetterPreviewToggleId, &ToggleRect, Localize("Toggle between composed preview and raw texture"));
 	}
-
+	if(!EditorExplore)
+	{
+		const CUIRect RandomAssetButton = NextButton(IconW);
+		static CButtonContainer s_RandomAssetButton;
+		static const char *s_apDice[] = {FontIcon::DICE_ONE, FontIcon::DICE_TWO, FontIcon::DICE_THREE, FontIcon::DICE_FOUR, FontIcon::DICE_FIVE, FontIcon::DICE_SIX};
+		static int s_CurrentDie = rand() % std::size(s_apDice);
+		if(DoButton_Menu(&s_RandomAssetButton, s_apDice[s_CurrentDie], 0, &RandomAssetButton, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, -0.2f))
+		{
+			if(SearchListSize > 0)
+			{
+				ApplyAssetConfig(GetCustomItem(s_CurCustomTab, rand() % SearchListSize));
+				s_CurrentDie = rand() % std::size(s_apDice);
+			}
+		}
+		Ui()->DoToolTip(&s_RandomAssetButton, &RandomAssetButton, Localize("Select a random asset"));
+	}
+	{
+		const CUIRect AssetsEditorButton = NextButton(IconW);
+		static CButtonContainer s_AssetsEditorButton;
+		if(DoButton_Menu(&s_AssetsEditorButton, FontIcon::PEN_TO_SQUARE, 0, &AssetsEditorButton, BUTTONFLAG_LEFT, nullptr, IGraphics::CORNER_ALL, 5.0f, -0.2f))
+		{
+			m_AssetsEditorState.m_Open = true;
+			m_AssetsEditorState.m_ExploreSide = -1;
+		}
+		Ui()->DoToolTip(&s_AssetsEditorButton, &AssetsEditorButton, Localize("Assets editor"));
+	}
+	DirectoryButton.VSplitRight(IconW, &DirectoryButton, &ReloadButton);
+	DirectoryButton.VSplitRight(Gap, &DirectoryButton, nullptr);
+	DirectoryButton.VSplitRight(std::clamp(DirectoryButton.w - Gap, 0.0f, DirectoryW), nullptr, &DirectoryButton);
+	TextRender()->SetRenderFlags(0);
+	TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
+	// bestclient
 	static CButtonContainer s_AssetsDirId;
 	if(DoButton_Menu(&s_AssetsDirId, Localize("Assets directory"), 0, &DirectoryButton))
 	{
@@ -1657,14 +1603,12 @@ void CMenus::RenderSettingsCustom(CUIRect MainView)
 			str_copy(aBufFull, "assets/arrow");
 		else if(s_CurCustomTab == ASSETS_TAB_AUDIO)
 			str_copy(aBufFull, "assets/audio");
-		else
-			str_copy(aBufFull, "assets");
 		Storage()->GetCompletePath(IStorage::TYPE_SAVE, aBufFull, aBuf, sizeof(aBuf));
 		Storage()->CreateFolder("assets", IStorage::TYPE_SAVE);
 		Storage()->CreateFolder(aBufFull, IStorage::TYPE_SAVE);
 		Client()->ViewFile(aBuf);
 	}
-	GameClient()->m_Tooltips.DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
+	Ui()->DoToolTip(&s_AssetsDirId, &DirectoryButton, Localize("Open the directory to add custom assets"));
 
 	TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
 	TextRender()->SetRenderFlags(ETextRenderFlags::TEXT_RENDER_FLAG_ONLY_ADVANCE_WIDTH | ETextRenderFlags::TEXT_RENDER_FLAG_NO_X_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_Y_BEARING | ETextRenderFlags::TEXT_RENDER_FLAG_NO_PIXEL_ALIGNMENT | ETextRenderFlags::TEXT_RENDER_FLAG_NO_OVERSIZE);
@@ -1761,36 +1705,6 @@ void CMenus::ConchainAssetExtras(IConsole::IResult *pResult, void *pUserData, IC
 		if(str_comp(pArg, g_Config.m_ClAssetExtras) != 0)
 		{
 			pThis->GameClient()->LoadExtrasSkin(pArg);
-		}
-	}
-
-	pfnCallback(pResult, pCallbackUserData);
-}
-
-void CMenus::ConchainAssetCursor(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData)
-{
-	CMenus *pThis = (CMenus *)pUserData;
-	if(pResult->NumArguments() == 1)
-	{
-		const char *pArg = pResult->GetString(0);
-		if(str_comp(pArg, g_Config.m_ClAssetCursor) != 0)
-		{
-			pThis->GameClient()->LoadCursorAsset(pArg);
-		}
-	}
-
-	pfnCallback(pResult, pCallbackUserData);
-}
-
-void CMenus::ConchainAssetArrow(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData)
-{
-	CMenus *pThis = (CMenus *)pUserData;
-	if(pResult->NumArguments() == 1)
-	{
-		const char *pArg = pResult->GetString(0);
-		if(str_comp(pArg, g_Config.m_ClAssetArrow) != 0)
-		{
-			pThis->GameClient()->LoadArrowAsset(pArg);
 		}
 	}
 

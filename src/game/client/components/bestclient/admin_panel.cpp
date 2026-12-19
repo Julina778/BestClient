@@ -2,13 +2,13 @@
 #include "admin_panel.h"
 
 #include <base/math.h>
-#include <base/system.h>
+#include <base/str.h>
+#include <base/time.h>
 
+#include <engine/font_icons.h>
 #include <engine/graphics.h>
 #include <engine/shared/config.h>
-#include <engine/font_icons.h>
 #include <engine/shared/localization.h>
-#include <engine/storage.h>
 #include <engine/textrender.h>
 
 #include <game/client/animstate.h>
@@ -25,89 +25,93 @@
 
 namespace
 {
-constexpr float PANEL_PADDING = 10.0f;
-constexpr float HEADER_HEIGHT = 26.0f;
-constexpr float TAB_HEIGHT = 24.0f;
-constexpr float LIST_ROW_HEIGHT = 26.0f;
-constexpr float ACTION_BUTTON_HEIGHT = 22.0f;
-constexpr float ACTION_SPACING = 4.0f;
-constexpr float ACTION_LABEL_HEIGHT = 16.0f;
-constexpr float ACTION_BLOCK_MARGIN = 8.0f;
-constexpr float INFO_ROW_HEIGHT = 16.0f;
-constexpr float INFO_BLOCK_HEIGHT = 38.0f;
-constexpr float LOGIN_ROW_HEIGHT = 24.0f;
-constexpr int MAX_LOG_LINES = 200;
-constexpr int MAX_LOG_LENGTH = 256;
+	constexpr float PANEL_PADDING = 10.0f;
+	constexpr float HEADER_HEIGHT = 26.0f;
+	constexpr float TAB_HEIGHT = 24.0f;
+	constexpr float LIST_ROW_HEIGHT = 26.0f;
+	constexpr float ACTION_BUTTON_HEIGHT = 22.0f;
+	constexpr float ACTION_SPACING = 4.0f;
+	constexpr float ACTION_LABEL_HEIGHT = 16.0f;
+	constexpr float ACTION_BLOCK_MARGIN = 8.0f;
+	constexpr float INFO_ROW_HEIGHT = 16.0f;
+	constexpr float INFO_BLOCK_HEIGHT = 38.0f;
+	constexpr float LOGIN_ROW_HEIGHT = 24.0f;
+	constexpr int MAX_LOG_LINES = 200;
+	constexpr int MAX_LOG_LENGTH = 256;
 
-constexpr ColorRGBA PANEL_COLOR(0.05f, 0.06f, 0.08f, 0.82f);
-constexpr ColorRGBA SECTION_COLOR(0.0f, 0.0f, 0.0f, 0.32f);
-constexpr ColorRGBA SECTION_DARK_COLOR(0.0f, 0.0f, 0.0f, 0.42f);
-constexpr ColorRGBA INFO_BLOCK_COLOR(0.0f, 0.0f, 0.0f, 0.45f);
-constexpr ColorRGBA INFO_LABEL_COLOR(0.62f, 0.62f, 0.62f, 1.0f);
-constexpr ColorRGBA DISABLED_TEXT_COLOR(0.65f, 0.65f, 0.65f, 0.85f);
+	constexpr ColorRGBA PANEL_COLOR(0.05f, 0.06f, 0.08f, 0.82f);
+	constexpr ColorRGBA SECTION_COLOR(0.0f, 0.0f, 0.0f, 0.32f);
+	constexpr ColorRGBA SECTION_DARK_COLOR(0.0f, 0.0f, 0.0f, 0.42f);
+	constexpr ColorRGBA INFO_BLOCK_COLOR(0.0f, 0.0f, 0.0f, 0.45f);
+	constexpr ColorRGBA INFO_LABEL_COLOR(0.62f, 0.62f, 0.62f, 1.0f);
+	constexpr ColorRGBA DISABLED_TEXT_COLOR(0.65f, 0.65f, 0.65f, 0.85f);
 
-const CAdminPanel::SActionSpec s_aActionSpecs[] = {
-	{CAdminPanel::EAction::SAY, "say", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
-	{CAdminPanel::EAction::SAY_TEAM, "say_team", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
-	{CAdminPanel::EAction::BROADCAST, "broadcast", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
-	{CAdminPanel::EAction::MUTE, "muteid", CAdminPanel::AUTH_FALLBACK_HELPER, true, CAdminPanel::EActionField::REASON_DURATION_SECONDS},
-	{CAdminPanel::EAction::BAN, "ban", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON_DURATION_MINUTES},
-	{CAdminPanel::EAction::KICK, "kick", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON},
-	{CAdminPanel::EAction::RESPAWN, "respawn", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON},
-	{CAdminPanel::EAction::FORCE_PAUSE, "force_pause", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::DURATION_SECONDS},
-};
+	const CAdminPanel::SActionSpec s_aActionSpecs[] = {
+		{CAdminPanel::EAction::SAY, "say", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
+		{CAdminPanel::EAction::SAY_TEAM, "say_team", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
+		{CAdminPanel::EAction::BROADCAST, "broadcast", CAdminPanel::AUTH_FALLBACK_HELPER, false, CAdminPanel::EActionField::MESSAGE},
+		{CAdminPanel::EAction::MUTE, "muteid", CAdminPanel::AUTH_FALLBACK_HELPER, true, CAdminPanel::EActionField::REASON_DURATION_SECONDS},
+		{CAdminPanel::EAction::BAN, "ban", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON_DURATION_MINUTES},
+		{CAdminPanel::EAction::KICK, "kick", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON},
+		{CAdminPanel::EAction::RESPAWN, "respawn", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::REASON},
+		{CAdminPanel::EAction::FORCE_PAUSE, "force_pause", CAdminPanel::AUTH_FALLBACK_MOD, true, CAdminPanel::EActionField::DURATION_SECONDS},
+	};
 
-ColorRGBA ButtonTextColor(bool Enabled)
-{
-	return Enabled ? ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f) : DISABLED_TEXT_COLOR;
-}
-
-const char *ActionLabel(CAdminPanel::EAction Action)
-{
-	switch(Action)
+	ColorRGBA ButtonTextColor(bool Enabled)
 	{
-	case CAdminPanel::EAction::SAY:
-		return Localize("Say");
-	case CAdminPanel::EAction::SAY_TEAM:
-		return Localize("Say team");
-	case CAdminPanel::EAction::BROADCAST:
-		return Localize("Broadcast");
-	case CAdminPanel::EAction::MUTE:
-		return Localize("Mute");
-	case CAdminPanel::EAction::BAN:
-		return Localize("Ban");
-	case CAdminPanel::EAction::KICK:
-		return Localize("Kick");
-	case CAdminPanel::EAction::RESPAWN:
-		return Localize("Respawn");
-	case CAdminPanel::EAction::FORCE_PAUSE:
-		return Localize("Force pause");
-	case CAdminPanel::EAction::NONE:
-		break;
+		return Enabled ? ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f) : DISABLED_TEXT_COLOR;
 	}
-	return "";
-}
 
-const char *DirectActionLabel(const char *pCommand, CButtonContainer *pButton, CButtonContainer *pVoteMuteButton, CButtonContainer *pTeleportButton, CButtonContainer *pTeleportToPlayerButton, CButtonContainer *pSpectateButton, CButtonContainer *pUnspectateButton)
-{
-	if(str_comp(pCommand, "unmuteid") == 0)
-		return Localize("Unmute");
-	if(pButton == pVoteMuteButton)
-		return Localize("Vote mute (10 min)");
-	if(str_comp(pCommand, "vote_unmuteid") == 0)
-		return Localize("Vote unmute");
-	if(pButton == pTeleportButton)
-		return Localize("Teleport to me");
-	if(pButton == pTeleportToPlayerButton)
-		return Localize("Teleport to player");
-	if(str_comp(pCommand, "force_unpause") == 0)
-		return Localize("Force unpause");
-	if(pButton == pSpectateButton)
-		return Localize("Move to spectators");
-	if(pButton == pUnspectateButton)
-		return Localize("Return to game");
-	return "";
-}
+	const char *ActionLabel(CAdminPanel::EAction Action)
+	{
+		switch(Action)
+		{
+		case CAdminPanel::EAction::SAY:
+			return Localize("Say");
+		case CAdminPanel::EAction::SAY_TEAM:
+			return Localize("Say team");
+		case CAdminPanel::EAction::BROADCAST:
+			return Localize("Broadcast");
+		case CAdminPanel::EAction::MUTE:
+			return Localize("Mute");
+		case CAdminPanel::EAction::BAN:
+			return Localize("Ban");
+		case CAdminPanel::EAction::KICK:
+			return Localize("Kick");
+		case CAdminPanel::EAction::RESPAWN:
+			return Localize("Respawn");
+		case CAdminPanel::EAction::FORCE_PAUSE:
+			return Localize("Force pause");
+		case CAdminPanel::EAction::NONE:
+			break;
+		}
+		return "";
+	}
+
+	const char *DirectActionLabel(const char *pCommand, CButtonContainer *pButton, CButtonContainer *pVoteMuteButton, CButtonContainer *pTeleportButton, CButtonContainer *pTeleportToPlayerButton, CButtonContainer *pSpectateButton, CButtonContainer *pUnspectateButton)
+	{
+		if(str_comp(pCommand, "check") == 0)
+			return Localize("Check");
+		if(str_comp(pCommand, "uncheck") == 0)
+			return Localize("Uncheck");
+		if(str_comp(pCommand, "unmuteid") == 0)
+			return Localize("Unmute");
+		if(pButton == pVoteMuteButton)
+			return Localize("Vote mute (10 min)");
+		if(str_comp(pCommand, "vote_unmuteid") == 0)
+			return Localize("Vote unmute");
+		if(pButton == pTeleportButton)
+			return Localize("Teleport to me");
+		if(pButton == pTeleportToPlayerButton)
+			return Localize("Teleport to player");
+		if(str_comp(pCommand, "force_unpause") == 0)
+			return Localize("Force unpause");
+		if(pButton == pSpectateButton)
+			return Localize("Move to spectators");
+		if(pButton == pUnspectateButton)
+			return Localize("Return to game");
+		return "";
+	}
 } // namespace
 
 CAdminPanel::CAdminPanel()
@@ -118,6 +122,18 @@ CAdminPanel::CAdminPanel()
 void CAdminPanel::OnConsoleInit()
 {
 	Console()->Register("toggle_admin_panel", "", CFGFLAG_CLIENT, ConToggleAdminPanel, this, "Toggle admin panel");
+	InitEmptyTexts();
+}
+
+void CAdminPanel::InitEmptyTexts()
+{
+	m_RconUserInput.SetEmptyText(Localize("Username"));
+	m_RconPassInput.SetEmptyText(Localize("Password"));
+	m_RconPassInput.SetHidden(true);
+	m_TuningSearchInput.SetEmptyText(Localize("Search tunings"));
+	m_TuningValueInput.SetEmptyText(Localize("Value"));
+	m_ActionReasonInput.SetEmptyText(Localize("Reason"));
+	m_ActionDurationInput.SetEmptyText(Localize("Duration"));
 }
 
 void CAdminPanel::OnReset()
@@ -143,14 +159,6 @@ void CAdminPanel::OnReset()
 	m_TuningValueInput.Clear();
 	m_ActionReasonInput.Clear();
 	m_ActionDurationInput.Clear();
-
-	m_RconUserInput.SetEmptyText(Localize("Username"));
-	m_RconPassInput.SetEmptyText(Localize("Password"));
-	m_RconPassInput.SetHidden(true);
-	m_TuningSearchInput.SetEmptyText(Localize("Search tunings"));
-	m_TuningValueInput.SetEmptyText(Localize("Value"));
-	m_ActionReasonInput.SetEmptyText(Localize("Reason"));
-	m_ActionDurationInput.SetEmptyText(Localize("Duration"));
 }
 
 void CAdminPanel::OnRelease()
@@ -244,8 +252,6 @@ bool CAdminPanel::HasCommand(const char *pCommand, int FallbackAuth) const
 	{
 		if(Console()->GetCommandInfo(pCommand, CFGFLAG_SERVER, true) != nullptr)
 			return true;
-		// Catalog still downloading — allow actions immediately (rcon accepts typed cmds anyway).
-		// Do NOT use GotRconCommandsPercentage(): it returns -1 when idle, and -1 < 1 is always true.
 		return Client()->ReceivingRconCommands();
 	}
 	return LocalAuthLevel() >= FallbackAuth;
@@ -322,22 +328,22 @@ bool CAdminPanel::TryBuildActionCommand(char *pBuffer, int BufferSize) const
 	const char *pDuration = m_ActionDurationInput.GetString();
 	if(m_ActionPopupType == EAction::MUTE)
 	{
-		str_format(pBuffer, BufferSize, "muteid %d %s %s", m_ActionPopupClientId, m_ActionDurationInput.IsEmpty() ? "600" : pDuration, m_ActionReasonInput.IsEmpty() ? "Muted by admin panel" : pReason);
+		str_format(pBuffer, BufferSize, "muteid %d %s %s", m_ActionPopupClientId, m_ActionDurationInput.IsEmpty() ? "600" : pDuration, m_ActionReasonInput.IsEmpty() ? Localize("Muted by admin panel") : pReason);
 		return true;
 	}
 	if(m_ActionPopupType == EAction::BAN)
 	{
-		str_format(pBuffer, BufferSize, "ban %d %s %s", m_ActionPopupClientId, m_ActionDurationInput.IsEmpty() ? "10" : pDuration, m_ActionReasonInput.IsEmpty() ? "Banned by admin panel" : pReason);
+		str_format(pBuffer, BufferSize, "ban %d %s %s", m_ActionPopupClientId, m_ActionDurationInput.IsEmpty() ? "10" : pDuration, m_ActionReasonInput.IsEmpty() ? Localize("Banned by admin panel") : pReason);
 		return true;
 	}
 	if(m_ActionPopupType == EAction::KICK)
 	{
-		str_format(pBuffer, BufferSize, "kick %d %s", m_ActionPopupClientId, m_ActionReasonInput.IsEmpty() ? "Kicked by admin panel" : pReason);
+		str_format(pBuffer, BufferSize, "kick %d %s", m_ActionPopupClientId, m_ActionReasonInput.IsEmpty() ? Localize("Kicked by admin panel") : pReason);
 		return true;
 	}
 	if(m_ActionPopupType == EAction::RESPAWN)
 	{
-		str_format(pBuffer, BufferSize, "respawn %d %s", m_ActionPopupClientId, m_ActionReasonInput.IsEmpty() ? "Respawned by admin panel" : pReason);
+		str_format(pBuffer, BufferSize, "respawn %d %s", m_ActionPopupClientId, m_ActionReasonInput.IsEmpty() ? Localize("Respawned by admin panel") : pReason);
 		return true;
 	}
 	if(m_ActionPopupType == EAction::FORCE_PAUSE)
@@ -456,13 +462,11 @@ void CAdminPanel::RenderPlayerActions(CUIRect View)
 	View.HSplitTop(ACTION_SPACING, nullptr, &View);
 
 	static CScrollRegion s_ActionScroll;
-	static vec2 s_ActionScrollOffset(0.0f, 0.0f);
 	CScrollRegionParams ScrollParams;
 	ScrollParams.m_ScrollUnit = 30.0f;
-	ScrollParams.m_ScrollbarWidth = 14.0f;
+	ScrollParams.m_ScrollbarThickness = 14.0f;
 	ScrollParams.m_ScrollbarMargin = 3.0f;
-	s_ActionScroll.Begin(&View, &s_ActionScrollOffset, &ScrollParams);
-	View.y += s_ActionScrollOffset.y;
+	s_ActionScroll.Begin(&View, &ScrollParams);
 
 	auto DoActionPopupButton = [&](CButtonContainer &Button, const SActionSpec &Spec, CUIRect ButtonRect) {
 		const bool Enabled = IsActionEnabled(Spec, m_SelectedClientId);
@@ -504,6 +508,8 @@ void CAdminPanel::RenderPlayerActions(CUIRect View)
 		int m_FallbackAuth;
 	};
 	SDirectAction aDirectActions[] = {
+		{&m_CheckButton, "check", AUTH_FALLBACK_HELPER},
+		{&m_UncheckButton, "uncheck", AUTH_FALLBACK_HELPER},
 		{&m_UnmuteButton, "unmuteid", AUTH_FALLBACK_HELPER},
 		{&m_VoteMuteButton, "vote_muteid", AUTH_FALLBACK_HELPER},
 		{&m_VoteUnmuteButton, "vote_unmuteid", AUTH_FALLBACK_HELPER},
@@ -527,7 +533,8 @@ void CAdminPanel::RenderPlayerActions(CUIRect View)
 
 		auto RenderDirect = [&](const SDirectAction &Action, CUIRect ButtonRect) {
 			bool Enabled = HasPlayer(m_SelectedClientId);
-			if(Enabled)
+			const bool IsChatCommand = Action.m_pButton == &m_CheckButton || Action.m_pButton == &m_UncheckButton;
+			if(Enabled && !IsChatCommand)
 			{
 				if(Action.m_pButton == &m_TeleportToPlayerButton)
 					Enabled = HasCommand("move_raw", Action.m_FallbackAuth) || HasCommand("tele", Action.m_FallbackAuth);
@@ -542,15 +549,17 @@ void CAdminPanel::RenderPlayerActions(CUIRect View)
 			{
 				char aCmd[128] = "";
 				const int LocalId = GameClient()->m_Snap.m_LocalClientId;
-				if(Action.m_pButton == &m_VoteMuteButton)
-					str_format(aCmd, sizeof(aCmd), "vote_muteid %d 600 Muted by admin panel", m_SelectedClientId);
+				if(IsChatCommand)
+					str_format(aCmd, sizeof(aCmd), "/%s %s", Action.m_pCommand, GameClient()->m_aClients[m_SelectedClientId].m_aName);
+				else if(Action.m_pButton == &m_VoteMuteButton)
+					str_format(aCmd, sizeof(aCmd), "vote_muteid %d 600 %s", m_SelectedClientId, Localize("Muted by admin panel"));
 				else if(Action.m_pButton == &m_TeleportButton && LocalId >= 0)
 					str_format(aCmd, sizeof(aCmd), "tele %d %d", m_SelectedClientId, LocalId);
 				else if(Action.m_pButton == &m_TeleportToPlayerButton)
 				{
-					// Prefer predicted pos; fall back to snap so we still tele when prediction is cold.
 					vec2 TargetPos = GameClient()->m_aClients[m_SelectedClientId].m_Predicted.m_Pos;
-					if(GameClient()->m_Snap.m_aCharacters[m_SelectedClientId].m_Active)
+					if(GameClient()->m_PredictedWorld.GetCharacterById(m_SelectedClientId) == nullptr &&
+						GameClient()->m_Snap.m_aCharacters[m_SelectedClientId].m_Active)
 					{
 						TargetPos.x = GameClient()->m_Snap.m_aCharacters[m_SelectedClientId].m_Cur.m_X;
 						TargetPos.y = GameClient()->m_Snap.m_aCharacters[m_SelectedClientId].m_Cur.m_Y;
@@ -568,7 +577,12 @@ void CAdminPanel::RenderPlayerActions(CUIRect View)
 				else if(Action.m_pButton != &m_TeleportButton)
 					str_format(aCmd, sizeof(aCmd), "%s %d", Action.m_pCommand, m_SelectedClientId);
 				if(aCmd[0] != '\0')
-					Client()->Rcon(aCmd);
+				{
+					if(IsChatCommand)
+						GameClient()->m_Chat.SendChat(0, aCmd);
+					else
+						Client()->Rcon(aCmd);
+				}
 			}
 			TextRender()->TextColor(TextRender()->DefaultTextColor());
 		};
@@ -617,7 +631,7 @@ void CAdminPanel::RenderPlayerInfo(CUIRect View, int ClientId)
 		Ui()->DoLabel(&Label, pLabel, 10.0f, TEXTALIGN_ML);
 		TextRender()->TextColor(ColorRGBA(0.95f, 0.95f, 0.95f, 1.0f));
 		SLabelProperties ValueProps;
-		ValueProps.m_MaxWidth = maximum(1.0f, Value.w);
+		ValueProps.m_MaxWidth = std::max(1.0f, Value.w);
 		ValueProps.m_EllipsisAtEnd = true;
 		Ui()->DoLabel(&Value, pValue, 12.0f, TEXTALIGN_ML, ValueProps);
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
@@ -728,7 +742,7 @@ void CAdminPanel::RenderPlayersTab(CUIRect View)
 
 			CUIRect TeeRect, Label;
 			Item.m_Rect.VSplitLeft(Item.m_Rect.h, &TeeRect, &Label);
-			CTeeRenderInfo TeeInfo = GameClient()->m_aClients[aPlayerIds[i]].m_RenderInfo;
+			CTeeRenderInfo TeeInfo = GameClient()->m_BestClient.TeeRenderInfoForClient(aPlayerIds[i]);
 			TeeInfo.m_Size = TeeRect.h;
 
 			const CAnimState *pIdleState = CAnimState::GetIdle();
@@ -744,7 +758,8 @@ void CAdminPanel::RenderPlayersTab(CUIRect View)
 				Label.VSplitRight(Label.h, &NameRect, &AuthRect);
 				Ui()->DoLabel(&NameRect, GameClient()->m_aClients[aPlayerIds[i]].m_aName, 13.0f, TEXTALIGN_ML);
 				TextRender()->SetFontPreset(EFontPreset::ICON_FONT);
-				TextRender()->TextColor(PlayerAuth == AUTHED_ADMIN ? ColorRGBA(1.0f, 0.7f, 0.2f, 1.0f) : PlayerAuth == AUTHED_MOD ? ColorRGBA(0.4f, 0.8f, 1.0f, 1.0f) : ColorRGBA(0.5f, 1.0f, 0.5f, 1.0f));
+				TextRender()->TextColor(PlayerAuth == AUTHED_ADMIN ? ColorRGBA(1.0f, 0.7f, 0.2f, 1.0f) : PlayerAuth == AUTHED_MOD ? ColorRGBA(0.4f, 0.8f, 1.0f, 1.0f) :
+																		    ColorRGBA(0.5f, 1.0f, 0.5f, 1.0f));
 				Ui()->DoLabel(&AuthRect, FontIcon::LOCK, AuthRect.h * 0.65f, TEXTALIGN_MC);
 				TextRender()->TextColor(TextRender()->DefaultTextColor());
 				TextRender()->SetFontPreset(EFontPreset::DEFAULT_FONT);
@@ -877,7 +892,7 @@ void CAdminPanel::RenderTunings(CUIRect View)
 		Ui()->DoLabel(&Label, pLabel, 10.0f, TEXTALIGN_ML);
 		TextRender()->TextColor(ColorRGBA(0.95f, 0.95f, 0.95f, 1.0f));
 		SLabelProperties ValueProps;
-		ValueProps.m_MaxWidth = maximum(1.0f, Value.w);
+		ValueProps.m_MaxWidth = std::max(1.0f, Value.w);
 		ValueProps.m_EllipsisAtEnd = true;
 		Ui()->DoLabel(&Value, pValue, 12.0f, TEXTALIGN_ML, ValueProps);
 		TextRender()->TextColor(TextRender()->DefaultTextColor());
@@ -891,7 +906,6 @@ void CAdminPanel::RenderTunings(CUIRect View)
 	str_format(aCurrent, sizeof(aCurrent), "%.2f", CurrentValue);
 	RenderInfoBlock(Right, Localize("Current"), aCurrent, INFO_BLOCK_HEIGHT);
 
-	// Stretch the new-value block across leftover editor space so the panel doesn't look empty.
 	CUIRect ValueBlock, ValueLabel, ValueField;
 	ValueBlock = Right;
 	if(ValueBlock.h > ACTION_SPACING)
@@ -937,7 +951,6 @@ void CAdminPanel::RenderLogs(CUIRect View)
 	View.Margin(ACTION_BLOCK_MARGIN, &View);
 
 	static CScrollRegion s_LogScroll;
-	static vec2 s_LogScrollOffset(0.0f, 0.0f);
 
 	CUIRect Header, ClearButton;
 	View.HSplitTop(LOGIN_ROW_HEIGHT, &Header, &View);
@@ -949,26 +962,22 @@ void CAdminPanel::RenderLogs(CUIRect View)
 		m_LogStickToBottom = true;
 		m_LogScrollToBottomPending = false;
 		s_LogScroll.Reset();
-		s_LogScrollOffset = vec2(0.0f, 0.0f);
 	}
 	View.HSplitTop(6.0f, nullptr, &View);
 
 	if(m_RconLogLines.empty())
 	{
 		s_LogScroll.Reset();
-		s_LogScrollOffset = vec2(0.0f, 0.0f);
 		Ui()->DoLabel(&View, Localize("No log entries yet"), 12.0f, TEXTALIGN_ML);
 		return;
 	}
 
 	CScrollRegionParams ScrollParams;
 	ScrollParams.m_ScrollUnit = 40.0f;
-	ScrollParams.m_ScrollbarWidth = 14.0f;
+	ScrollParams.m_ScrollbarThickness = 14.0f;
 	ScrollParams.m_ScrollbarMargin = 3.0f;
 	ScrollParams.m_ClipBgColor = ColorRGBA(0.0f, 0.0f, 0.0f, 0.18f);
-	s_LogScroll.Begin(&View, &s_LogScrollOffset, &ScrollParams);
-	const float ClipH = View.h;
-	View.y += s_LogScrollOffset.y;
+	s_LogScroll.Begin(&View, &ScrollParams);
 
 	const float LineHeight = 15.0f;
 	const int NumLines = (int)m_RconLogLines.size();
@@ -999,18 +1008,7 @@ void CAdminPanel::RenderLogs(CUIRect View)
 	}
 
 	s_LogScroll.End();
-
-	if(!s_LogScroll.ScrollbarShown())
-	{
-		m_LogStickToBottom = true;
-	}
-	else
-	{
-		// Match CScrollRegion::AddRect content height for the last real line (no phantom spacer).
-		const float ContentH = NumLines * LineHeight + CScrollRegion::HEIGHT_MAGIC_FIX;
-		const float MaxScroll = maximum(0.0f, ContentH - ClipH);
-		m_LogStickToBottom = (-s_LogScrollOffset.y) >= MaxScroll - 2.0f;
-	}
+	m_LogStickToBottom = s_LogScroll.AtBottom();
 }
 
 void CAdminPanel::RenderActionPopup(const CUIRect &Screen)
@@ -1020,7 +1018,6 @@ void CAdminPanel::RenderActionPopup(const CUIRect &Screen)
 
 	CUIRect Overlay = Screen;
 	Overlay.Draw(ColorRGBA(0.0f, 0.0f, 0.0f, 0.42f), IGraphics::CORNER_ALL, 0.0f);
-	// Steal HotItem so clicks cannot pass through to buttons under the popup.
 	static int s_ActionPopupOverlayId;
 	Ui()->DoButtonLogic(&s_ActionPopupOverlayId, -1, &Overlay, BUTTONFLAG_LEFT);
 
@@ -1043,7 +1040,7 @@ void CAdminPanel::RenderActionPopup(const CUIRect &Screen)
 		ContentH += LOGIN_ROW_HEIGHT + 8.0f;
 
 	CUIRect Popup;
-	Popup.w = minimum(460.0f, Screen.w * 0.55f);
+	Popup.w = std::min(460.0f, Screen.w * 0.55f);
 	Popup.h = ContentH;
 	Popup.x = Screen.x + (Screen.w - Popup.w) * 0.5f;
 	Popup.y = Screen.y + (Screen.h - Popup.h) * 0.5f;
@@ -1140,7 +1137,9 @@ void CAdminPanel::RenderPanel(const CUIRect &Screen)
 	if(Client()->RconAuthed())
 	{
 		const int LocalAuth = LocalAuthLevel();
-		const char *pAuth = LocalAuth == AUTHED_ADMIN ? Localize("Admin") : LocalAuth == AUTHED_MOD ? Localize("Moderator") : LocalAuth == AUTHED_HELPER ? Localize("Helper") : Localize("RCON");
+		const char *pAuth = LocalAuth == AUTHED_ADMIN ? Localize("Admin") : LocalAuth == AUTHED_MOD ? Localize("Moderator") :
+									    LocalAuth == AUTHED_HELPER      ? Localize("Helper") :
+													      Localize("RCON");
 		CUIRect LogoutButton;
 		HeaderRight.VSplitRight(100.0f, &HeaderRight, &LogoutButton);
 		HeaderRight.VSplitRight(8.0f, &HeaderRight, nullptr);

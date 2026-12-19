@@ -61,6 +61,7 @@ public:
 	void OnConsoleInit() override;
 	void OnReset() override;
 	void OnRelease() override;
+	void InitEmptyTexts();
 	void OnRender() override;
 	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
 	bool OnInput(const IInput::CEvent &Event) override;
@@ -147,6 +148,8 @@ private:
 	CButtonContainer m_ForceUnpauseButton;
 	CButtonContainer m_SpectateButton;
 	CButtonContainer m_UnspectateButton;
+	CButtonContainer m_CheckButton;
+	CButtonContainer m_UncheckButton;
 	CButtonContainer m_TeleportButton;
 	CButtonContainer m_TeleportToPlayerButton;
 

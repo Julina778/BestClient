@@ -25,6 +25,7 @@ public:
 		AUTOMATED,
 	};
 
+	bool m_aMouseOnAction[NUM_DUMMIES];
 	vec2 m_aMousePos[NUM_DUMMIES];
 	vec2 m_aMousePosOnAction[NUM_DUMMIES];
 	vec2 m_aTargetPos[NUM_DUMMIES];
@@ -44,12 +45,6 @@ public:
 	CNetObj_PlayerInput m_aFastInput[NUM_DUMMIES];
 	bool m_FastInputHookAction = false;
 	bool m_FastInputFireAction = false;
-	bool m_WeaponsGot = false;
-	int m_aSnapTapAppliedDirection[NUM_DUMMIES];
-	int m_aSnapTapLastPressedDirection[NUM_DUMMIES];
-	int64_t m_aSnapTapLastPressedTime[NUM_DUMMIES];
-	int m_aSnapTapPrevLeft[NUM_DUMMIES];
-	int m_aSnapTapPrevRight[NUM_DUMMIES];
 
 	CControls();
 	int Sizeof() const override { return sizeof(*this); }
@@ -63,24 +58,42 @@ public:
 
 	int SnapInput(int *pData);
 	void ClampMousePos();
+	vec2 CursorWorldPos() const; // bestclient
 	void ResetInput(int Dummy);
 	bool CheckNewInput();
-	void GoresMode();
-	// Edge detection (m_aSnapTapPrev*, m_aSnapTapLastPressed*) must be updated exactly once per real key
-	// transition. SnapInput() runs at tick rate and is the authoritative caller (UpdateState = true);
-	// CheckNewInput() / cloud input run every render frame for fast-input prediction and must only read
-	// the already resolved direction (UpdateState = false), otherwise they race the edge detection and
-	// cause mispredicted stutter when tapping the opposite direction while holding the other.
-	int ResolveMovementDirection(int Dummy, bool LeftPressed, bool RightPressed, bool UpdateState);
+	CNetObj_PlayerInput FastInputSnapshot(int Dummy) const; // bestclient
+
+	// bestclient
+	void InputDebounce(int Dummy, int Input);
+	bool IsInputDebounceAllowed() const;
+	bool IsInputDebounceBlocked() const;
+	struct CInputDebounceState
+	{
+		int m_Direction = 0;
+		int m_Jump = 0;
+		int m_Hook = 0;
+	};
+	CInputDebounceState m_aInputDebounce[NUM_DUMMIES];
+	// bestclient
 
 private:
-	bool IsSnapTapActive() const;
-	bool UseGammaInputMovement() const;
-	void UpdateSnapTapState(int Dummy, bool LeftPressed, bool RightPressed);
-	int ResolveSnapTapDirection(int Dummy, bool LeftPressed, bool RightPressed);
+	// bestclient
+	enum
+	{
+		INPUT_LEFT,
+		INPUT_RIGHT,
+		INPUT_JUMP,
+		INPUT_HOOK,
+	};
+	void ApplyInputDebounce(int Dummy, CNetObj_PlayerInput &Input) const;
+	// bestclient
+
 	static void ConKeyInputState(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputSet(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputNextPrevWeapon(IConsole::IResult *pResult, void *pUserData);
+	static void ConTpToCursor(IConsole::IResult *pResult, void *pUserData);
+	static void ConTpDummyToCursor(IConsole::IResult *pResult, void *pUserData);
+	void SendPracticeTeleportToCursor(int Conn);
 };
 #endif

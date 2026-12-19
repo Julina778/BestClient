@@ -1,51 +1,47 @@
 /* Copyright © 2026 BestProject Team */
 #include "twitch_chat.h"
 
-#include <base/net.h>
-#include <base/system.h>
+#include <base/mem.h>
+#include <base/secure.h>
+#include <base/str.h>
+#include <base/time.h>
 
 #include <engine/shared/config.h>
+#include <engine/shared/protocol.h>
 
 #include <game/client/components/chat.h>
 #include <game/client/gameclient.h>
 
+#include <algorithm>
 #include <cctype>
-#include <cinttypes>
 #include <chrono>
-#include <cstring>
+#include <cinttypes>
+#include <memory>
+
+#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+#include <curl/curl.h>
+#endif
 
 namespace
 {
-constexpr ColorRGBA TWITCH_CHAT_COLOR = ColorRGBA(0.35f, 0.65f, 1.0f, 1.0f);
-constexpr const char *TWITCH_IRC_HOST = "irc.chat.twitch.tv";
-constexpr int TWITCH_IRC_PORT = 6667;
-constexpr int TWITCH_ANONYMOUS_SESSION_SECONDS = 20;
-constexpr int TWITCH_IDLE_PING_SECONDS = 240;
-constexpr int TWITCH_RESPONSE_TIMEOUT_SECONDS = 30;
+	constexpr ColorRGBA TWITCH_CHAT_COLOR = ColorRGBA(0.35f, 0.65f, 1.0f, 1.0f);
+	constexpr int TWITCH_ANONYMOUS_SESSION_SECONDS = 20;
+	constexpr int TWITCH_IDLE_PING_SECONDS = 240;
+	constexpr int TWITCH_RESPONSE_TIMEOUT_SECONDS = 30;
 
-bool SendAll(NETSOCKET Socket, const char *pData, int Size)
-{
-	int SentTotal = 0;
-	while(SentTotal < Size)
+#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+	int CheckStop(void *pData, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 	{
-		const int Sent = net_tcp_send(Socket, pData + SentTotal, Size - SentTotal);
-		if(Sent <= 0)
-			return false;
-		SentTotal += Sent;
+		return static_cast<std::atomic<bool> *>(pData)->load(std::memory_order_relaxed) ? 1 : 0;
 	}
-	return true;
-}
-
-bool SendLine(NETSOCKET Socket, const char *pLine)
-{
-	char aBuf[512];
-	str_format(aBuf, sizeof(aBuf), "%s\r\n", pLine);
-	return SendAll(Socket, aBuf, str_length(aBuf));
-}
+#endif
 }
 
 void CTwitchChat::OnUpdate()
 {
+	if(!m_WorkerRunning.load(std::memory_order_relaxed))
+		return;
+
 	FlushChatMessages();
 }
 
@@ -61,19 +57,19 @@ bool CTwitchChat::IsActive() const
 
 CTwitchChat::EState CTwitchChat::State() const
 {
-	std::lock_guard<std::mutex> Lock(m_Mutex);
-	return m_State;
+	return m_State.load(std::memory_order_relaxed);
 }
 
 void CTwitchChat::GetStatusText(char *pBuf, int BufSize) const
 {
 	if(!pBuf || BufSize <= 0)
 		return;
-	std::lock_guard<std::mutex> Lock(m_Mutex);
+	std::lock_guard<std::mutex> Lock(m_StatusMutex);
+	const EState State = m_State.load(std::memory_order_relaxed);
 	if(m_aStatusText[0] == '\0')
 		str_copy(pBuf, "Not connected", BufSize);
-	else if(m_State == EState::Connected)
-		str_format(pBuf, BufSize, "%s | %" PRIu64 " msgs", m_aStatusText, m_ReceivedMessages);
+	else if(State == EState::Connected)
+		str_format(pBuf, BufSize, "%s | %" PRIu64 " msgs", m_aStatusText, m_ReceivedMessages.load(std::memory_order_relaxed));
 	else
 		str_copy(pBuf, m_aStatusText, BufSize);
 }
@@ -83,14 +79,13 @@ void CTwitchChat::SetStatus(const char *pMessage)
 	if(!pMessage)
 		return;
 
-	std::lock_guard<std::mutex> Lock(m_Mutex);
+	std::lock_guard<std::mutex> Lock(m_StatusMutex);
 	str_copy(m_aStatusText, pMessage, sizeof(m_aStatusText));
 }
 
 void CTwitchChat::SetState(EState State)
 {
-	std::lock_guard<std::mutex> Lock(m_Mutex);
-	m_State = State;
+	m_State.store(State, std::memory_order_relaxed);
 }
 
 void CTwitchChat::QueueChatMessage(const char *pName, const char *pText)
@@ -98,28 +93,23 @@ void CTwitchChat::QueueChatMessage(const char *pName, const char *pText)
 	if(!pName || !pText || pName[0] == '\0' || pText[0] == '\0')
 		return;
 
-	std::lock_guard<std::mutex> Lock(m_Mutex);
-	if((int)m_MessageQueue.size() >= MAX_QUEUED_MESSAGES)
-		m_MessageQueue.pop_front();
-	m_MessageQueue.push_back({pName, pText});
-	++m_ReceivedMessages;
+	if(!m_MessageQueue.try_enqueue(SQueuedMessage{pName, pText}))
+	{
+		m_DroppedMessages.fetch_add(1, std::memory_order_relaxed);
+	}
+	m_ReceivedMessages.fetch_add(1, std::memory_order_relaxed);
 }
 
 void CTwitchChat::FlushChatMessages()
 {
-	std::deque<SQueuedMessage> Messages;
+	SQueuedMessage Message;
+	int Count = 0;
+	while(Count < 16 && m_MessageQueue.try_dequeue(Message))
 	{
-		std::lock_guard<std::mutex> Lock(m_Mutex);
-		if(m_MessageQueue.empty())
-			return;
-		Messages.swap(m_MessageQueue);
-	}
-
-	for(const SQueuedMessage &Message : Messages)
-	{
-		char aLine[MAX_LINE_LENGTH];
+		char aLine[MAX_CHAT_LENGTH];
 		str_format(aLine, sizeof(aLine), "%s: %s", Message.m_Name.c_str(), Message.m_Text.c_str());
 		GameClient()->m_Chat.AddColoredLine(aLine, TWITCH_CHAT_COLOR);
+		++Count;
 	}
 }
 
@@ -197,7 +187,7 @@ bool CTwitchChat::ExtractTagValue(const char *pTags, const char *pKey, char *pOu
 
 		if(NameLen == KeyLen && str_comp_nocase_num(p, pKey, KeyLen) == 0)
 		{
-			const int CopyLen = minimum(ValueLen, OutSize - 1);
+			const int CopyLen = std::min(ValueLen, OutSize - 1);
 			mem_copy(pOut, pValue, CopyLen);
 			pOut[CopyLen] = '\0';
 			return pOut[0] != '\0';
@@ -222,20 +212,32 @@ void CTwitchChat::Start()
 
 	Stop();
 
+#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+	if(curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
 	{
-		std::lock_guard<std::mutex> Lock(m_Mutex);
-		str_copy(m_aChannel, aChannel, sizeof(m_aChannel));
-		m_State = EState::Connecting;
+		SetState(EState::Error);
+		SetStatus("Failed to initialize TLS");
+		return;
+	}
+#endif
+
+	{
+		std::lock_guard<std::mutex> Lock(m_StatusMutex);
 		m_aStatusText[0] = '\0';
-		m_ReceivedMessages = 0;
-		m_MessageQueue.clear();
+	}
+	m_State.store(EState::Connecting, std::memory_order_relaxed);
+	m_ReceivedMessages.store(0, std::memory_order_relaxed);
+	m_DroppedMessages.store(0, std::memory_order_relaxed);
+	SQueuedMessage DummyMsg;
+	while(m_MessageQueue.try_dequeue(DummyMsg))
+	{
 	}
 
 	m_StopRequested.store(false, std::memory_order_relaxed);
 	m_WorkerRunning.store(true, std::memory_order_relaxed);
 	SetStatus("Connecting...");
 	m_Worker = std::thread([this, Channel = std::string(aChannel)]() {
-		WorkerMain(std::move(Channel));
+		WorkerMain(Channel);
 	});
 }
 
@@ -243,15 +245,25 @@ void CTwitchChat::Stop()
 {
 	m_StopRequested.store(true, std::memory_order_relaxed);
 	if(m_Worker.joinable())
+	{
 		m_Worker.join();
+#if !defined(CONF_PLATFORM_EMSCRIPTEN)
+		curl_global_cleanup();
+#endif
+	}
 	m_WorkerRunning.store(false, std::memory_order_relaxed);
 
-	std::lock_guard<std::mutex> Lock(m_Mutex);
-	if(m_State == EState::Connected || m_State == EState::Connecting)
-		m_State = EState::Disconnected;
+	const EState State = m_State.load(std::memory_order_relaxed);
+	if(State == EState::Connected || State == EState::Connecting)
+		m_State.store(EState::Disconnected, std::memory_order_relaxed);
+
+	SQueuedMessage DummyMsg;
+	while(m_MessageQueue.try_dequeue(DummyMsg))
+	{
+	}
 }
 
-void CTwitchChat::WorkerMain(std::string Channel)
+void CTwitchChat::WorkerMain(const std::string &Channel)
 {
 	while(!m_StopRequested.load(std::memory_order_relaxed))
 	{
@@ -280,37 +292,62 @@ void CTwitchChat::WorkerMain(std::string Channel)
 bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateReconnect)
 {
 	ImmediateReconnect = false;
-	NETADDR Addr;
-	mem_zero(&Addr, sizeof(Addr));
-	if(net_host_lookup(TWITCH_IRC_HOST, &Addr, NETTYPE_IPV4 | NETTYPE_IPV6) != 0)
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	SetState(EState::Error);
+	SetStatus("Twitch IRC requires TLS support");
+	return false;
+#else
+	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> pCurl(curl_easy_init(), curl_easy_cleanup);
+	CURL *pHandle = pCurl.get();
+	if(!pHandle ||
+		curl_easy_setopt(pHandle, CURLOPT_URL, "https://irc.chat.twitch.tv:6697/") != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_CONNECT_ONLY, 1L) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_TIMEOUT_MS, 8000L) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYPEER, 1L) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_SSL_VERIFYHOST, 2L) != CURLE_OK ||
+#if defined(CONF_PLATFORM_ANDROID)
+		curl_easy_setopt(pHandle, CURLOPT_CAPATH, "/system/etc/security/cacerts") != CURLE_OK ||
+#endif
+		curl_easy_setopt(pHandle, CURLOPT_XFERINFOFUNCTION, CheckStop) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_XFERINFODATA, &m_StopRequested) != CURLE_OK ||
+		curl_easy_setopt(pHandle, CURLOPT_NOPROGRESS, 0L) != CURLE_OK)
 	{
 		SetState(EState::Error);
-		SetStatus("Failed to resolve irc.chat.twitch.tv");
-		return true;
+		SetStatus("Failed to configure Twitch TLS");
+		return false;
 	}
-	Addr.port = TWITCH_IRC_PORT;
 
-	NETADDR BindAddr;
-	mem_zero(&BindAddr, sizeof(BindAddr));
-	BindAddr.type = Addr.type & (NETTYPE_IPV4 | NETTYPE_IPV6);
-
-	NETSOCKET Socket = net_tcp_create(BindAddr);
-	if(!Socket)
+	const CURLcode ConnectResult = curl_easy_perform(pHandle);
+	if(ConnectResult != CURLE_OK)
 	{
 		SetState(EState::Error);
-		SetStatus("Failed to create socket");
+		SetStatus(curl_easy_strerror(ConnectResult));
 		return true;
 	}
 
-	if(net_tcp_connect_timeout(Socket, &Addr, 8000) != 0)
-	{
-		net_tcp_close(Socket);
-		SetState(EState::Error);
-		SetStatus("Connection failed");
+	auto SendLine = [this, pHandle](const char *pLine) {
+		char aBuf[512];
+		str_format(aBuf, sizeof(aBuf), "%s\r\n", pLine);
+		const size_t Size = str_length(aBuf);
+		size_t Offset = 0;
+		const int64_t Deadline = time_get_impl() + time_freq();
+		while(Offset < Size)
+		{
+			if(m_StopRequested.load(std::memory_order_relaxed) || time_get_impl() >= Deadline)
+				return false;
+			size_t Sent = 0;
+			const CURLcode Result = curl_easy_send(pHandle, aBuf + Offset, Size - Offset, &Sent);
+			if(Result == CURLE_AGAIN)
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			else if(Result != CURLE_OK || Sent == 0)
+				return false;
+			else
+				Offset += Sent;
+		}
 		return true;
-	}
-
-	net_set_non_blocking(Socket);
+	};
 
 	const int FanId = 10000 + secure_rand_below(80000);
 	char aNick[64];
@@ -318,16 +355,15 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 
 	char aLine[256];
 	bool Ok = true;
-	Ok = Ok && SendLine(Socket, "CAP REQ :twitch.tv/tags twitch.tv/commands");
-	Ok = Ok && SendLine(Socket, "PASS SCHMOOPIIE");
+	Ok = Ok && SendLine("CAP REQ :twitch.tv/tags twitch.tv/commands");
+	Ok = Ok && SendLine("PASS SCHMOOPIIE");
 	str_format(aLine, sizeof(aLine), "NICK %s", aNick);
-	Ok = Ok && SendLine(Socket, aLine);
+	Ok = Ok && SendLine(aLine);
 	str_format(aLine, sizeof(aLine), "JOIN #%s", Channel.c_str());
-	Ok = Ok && SendLine(Socket, aLine);
+	Ok = Ok && SendLine(aLine);
 
 	if(!Ok)
 	{
-		net_tcp_close(Socket);
 		SetState(EState::Error);
 		SetStatus("Failed to send handshake");
 		return true;
@@ -339,19 +375,21 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 	bool ConnectionLost = false;
 	bool Reconnect = true;
 	bool WaitingForResponse = false;
-	int64_t LastReceive = time_get();
+	int64_t LastReceive = time_get_impl();
 	int64_t PingSentAt = 0;
 	int64_t ConnectedAt = 0;
 
 	while(!m_StopRequested.load(std::memory_order_relaxed))
 	{
-		const int Ready = net_socket_read_wait(Socket, std::chrono::milliseconds(200));
-		const int Bytes = Ready > 0 ? net_tcp_recv(Socket, aRecvBuf + RecvLen, (int)sizeof(aRecvBuf) - RecvLen - 1) : -1;
-		if(Bytes > 0)
+		size_t Bytes = 0;
+		const CURLcode Result = curl_easy_recv(pHandle, aRecvBuf + RecvLen, sizeof(aRecvBuf) - RecvLen - 1, &Bytes);
+		if(Result == CURLE_AGAIN)
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		else if(Result == CURLE_OK && Bytes > 0)
 		{
-			LastReceive = time_get();
+			LastReceive = time_get_impl();
 			WaitingForResponse = false;
-			RecvLen += Bytes;
+			RecvLen += (int)Bytes;
 			aRecvBuf[RecvLen] = '\0';
 
 			char *pStart = aRecvBuf;
@@ -374,7 +412,7 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 				{
 					char aPong[256];
 					str_format(aPong, sizeof(aPong), "PONG %s", pStart + 5);
-					if(!SendLine(Socket, aPong))
+					if(!SendLine(aPong))
 					{
 						ConnectionLost = true;
 						break;
@@ -385,7 +423,7 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 					if(!Joined && (str_find(pStart, " 001 ") || str_find(pStart, "JOIN #")))
 					{
 						Joined = true;
-						ConnectedAt = time_get();
+						ConnectedAt = time_get_impl();
 						SetState(EState::Connected);
 						char aMsg[128];
 						str_format(aMsg, sizeof(aMsg), "Connected to #%s", Channel.c_str());
@@ -408,7 +446,7 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 			const int Remaining = RecvLen - (int)(pStart - aRecvBuf);
 			if(Remaining > 0)
 				mem_move(aRecvBuf, pStart, Remaining);
-			RecvLen = maximum(0, Remaining);
+			RecvLen = std::max(0, Remaining);
 			if(RecvLen >= (int)sizeof(aRecvBuf) - 1)
 				RecvLen = 0;
 			if(ConnectionLost)
@@ -421,20 +459,14 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 				break;
 			}
 		}
-		else if(Bytes == 0)
+		else
 		{
 			SetState(EState::Error);
-			SetStatus("Disconnected");
-			break;
-		}
-		else if(Ready > 0 && !net_would_block())
-		{
-			SetState(EState::Error);
-			SetStatus("Connection lost");
+			SetStatus(Result == CURLE_OK ? "Disconnected" : curl_easy_strerror(Result));
 			break;
 		}
 
-		const int64_t Now = time_get();
+		const int64_t Now = time_get_impl();
 		if(Joined && Now - ConnectedAt > time_freq() * TWITCH_ANONYMOUS_SESSION_SECONDS)
 		{
 			ImmediateReconnect = true;
@@ -448,7 +480,7 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 		}
 		if(!WaitingForResponse && Now - LastReceive > time_freq() * TWITCH_IDLE_PING_SECONDS)
 		{
-			if(!SendLine(Socket, "PING :tmi.twitch.tv"))
+			if(!SendLine("PING :tmi.twitch.tv"))
 			{
 				SetState(EState::Error);
 				SetStatus("Connection lost");
@@ -459,14 +491,13 @@ bool CTwitchChat::RunConnection(const std::string &Channel, bool &ImmediateRecon
 		}
 	}
 
-	net_tcp_close(Socket);
-
 	if(!m_StopRequested.load(std::memory_order_relaxed) && State() != EState::Error)
 	{
 		SetState(EState::Disconnected);
 		SetStatus("Disconnected");
 	}
 	return Reconnect;
+#endif
 }
 
 void CTwitchChat::HandleIrcLine(const char *pLine)
@@ -482,7 +513,7 @@ void CTwitchChat::HandleIrcLine(const char *pLine)
 		const char *pSpace = str_find(p, " ");
 		if(!pSpace)
 			return;
-		const int TagLen = minimum((int)(pSpace - p), (int)sizeof(aTags) - 1);
+		const int TagLen = std::min((int)(pSpace - p), (int)sizeof(aTags) - 1);
 		mem_copy(aTags, p, TagLen);
 		aTags[TagLen] = '\0';
 		p = pSpace + 1;
@@ -497,7 +528,7 @@ void CTwitchChat::HandleIrcLine(const char *pLine)
 		return;
 
 	char aPrefix[128];
-	const int PrefixLen = minimum((int)(pPrefixEnd - p), (int)sizeof(aPrefix) - 1);
+	const int PrefixLen = std::min((int)(pPrefixEnd - p), (int)sizeof(aPrefix) - 1);
 	mem_copy(aPrefix, p, PrefixLen);
 	aPrefix[PrefixLen] = '\0';
 	p = pPrefixEnd + 1;
@@ -516,13 +547,13 @@ void CTwitchChat::HandleIrcLine(const char *pLine)
 	{
 		const char *pBang = str_find(aPrefix, "!");
 		const int NameLen = pBang ? (int)(pBang - aPrefix) : str_length(aPrefix);
-		str_copy(aName, aPrefix, minimum((int)sizeof(aName), NameLen + 1));
+		str_copy(aName, aPrefix, std::min((int)sizeof(aName), NameLen + 1));
 	}
 
 	if(aName[0] == '\0')
 		return;
 
-	char aText[MAX_LINE_LENGTH];
+	char aText[MAX_CHAT_LENGTH];
 	str_copy(aText, pMsgStart, sizeof(aText));
 	str_utf8_trim_right(aText);
 	char *pText = aText;

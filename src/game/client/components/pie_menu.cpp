@@ -2,6 +2,8 @@
 
 #include "pie_menu.h"
 
+#include <algorithm>
+
 #include "game/localization.h"
 
 #include <base/math.h>
@@ -318,7 +320,7 @@ void CPieMenu::OnRender()
 	float TimeSinceOpen = (time_get() - m_OpenTime) / (float)time_freq();
 	if(m_State == EMenuState::OPENING)
 	{
-		m_AnimationProgress = minimum(maximum(TimeSinceOpen / ANIMATION_DURATION, 0.0f), 1.0f);
+		m_AnimationProgress = std::min(std::max(TimeSinceOpen / ANIMATION_DURATION, 0.0f), 1.0f);
 		if(m_AnimationProgress >= 1.0f)
 		{
 			m_State = EMenuState::ACTIVE;
@@ -339,7 +341,7 @@ void CPieMenu::OnRender()
 
 	//CScreenRect ScreenRect(0.0f, 0.0f, Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
 	//Graphics()->MapScreen(ScreenRect);
-	Graphics()->MapScreen(0, 0, Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
+	Graphics()->MapScreenToSize(Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
 
 	// Render each sector (pie slice)
 	std::vector<EMenuOption> EnabledOptions;
@@ -520,7 +522,7 @@ void CPieMenu::RenderRenameSector(int Index, int SectorCount, float InnerRadius,
 	float ActualOuterRadius = OuterRadius * HighlightScale;
 
 	float AnglePerSector = 360.0f / SectorCount;
-	float DynamicGap = minimum(SECTOR_GAP, AnglePerSector * 0.35f);
+	float DynamicGap = std::min(SECTOR_GAP, AnglePerSector * 0.35f);
 	float StartAngle = START_ANGLE + AnglePerSector * Index + DynamicGap / 2.0f;
 	float EndAngle = START_ANGLE + AnglePerSector * (Index + 1) - DynamicGap / 2.0f;
 
@@ -529,7 +531,7 @@ void CPieMenu::RenderRenameSector(int Index, int SectorCount, float InnerRadius,
 
 	ColorRGBA Color = Highlighted ? ColorRGBA(0.36f, 0.75f, 0.52f, 0.95f) : ColorRGBA(0.28f, 0.58f, 0.43f, 0.78f);
 
-	const int Segments = maximum(8, (int)((EndAngle - StartAngle) / 6.0f));
+	const int Segments = std::max(8, (int)((EndAngle - StartAngle) / 6.0f));
 	Graphics()->TextureClear();
 	Graphics()->QuadsBegin();
 	Graphics()->SetColor(Color.r, Color.g, Color.b, Color.a * Alpha);
@@ -675,10 +677,10 @@ ColorRGBA CPieMenu::GetOptionColor(EMenuOption Option, bool Highlighted) const
 	if(Highlighted)
 	{
 		// Brighten and increase alpha when highlighted
-		BaseColor.r = minimum(BaseColor.r * 1.3f, 1.0f);
-		BaseColor.g = minimum(BaseColor.g * 1.3f, 1.0f);
-		BaseColor.b = minimum(BaseColor.b * 1.3f, 1.0f);
-		BaseColor.a = minimum(BaseColor.a * 1.2f, 1.0f);
+		BaseColor.r = std::min(BaseColor.r * 1.3f, 1.0f);
+		BaseColor.g = std::min(BaseColor.g * 1.3f, 1.0f);
+		BaseColor.b = std::min(BaseColor.b * 1.3f, 1.0f);
+		BaseColor.a = std::min(BaseColor.a * 1.2f, 1.0f);
 	}
 
 	return BaseColor;

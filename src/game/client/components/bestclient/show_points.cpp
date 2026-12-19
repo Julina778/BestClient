@@ -1,31 +1,70 @@
 /* Copyright © 2026 BestProject Team */
 #include "show_points.h"
 
-#include <base/system.h>
+#include "http_json.h"
+
+#include <base/mem.h>
+#include <base/str.h>
+#include <base/time.h>
 
 #include <engine/client.h>
+#include <engine/http.h>
 #include <engine/serverbrowser.h>
 #include <engine/shared/config.h>
-#include <engine/shared/http.h>
 #include <engine/shared/json.h>
 
 #include <game/client/gameclient.h>
 
+#include <algorithm>
+
 namespace
 {
-bool IsJsonObject(const json_value *pValue)
-{
-	return pValue && pValue != &json_value_none && pValue->type == json_object;
-}
-
-bool ParsePoints(CShowPoints::EProvider Provider, const json_value *pRoot, int *pPoints)
-{
-	if(!IsJsonObject(pRoot) || !pPoints)
-		return false;
-
-	if(Provider == CShowPoints::EProvider::Ego)
+	bool IsJsonObject(const json_value *pValue)
 	{
-		const json_value *pPointsVal = json_object_get(pRoot, "points");
+		return pValue && pValue != &json_value_none && pValue->type == json_object;
+	}
+
+	CShowPoints::EProvider LegitProviderFromGameType(const char *pGameType)
+	{
+		if(!pGameType || !pGameType[0])
+			return CShowPoints::EProvider::None;
+		if(str_find_nocase(pGameType, "ddrace") != nullptr)
+			return CShowPoints::EProvider::LegitDdrace;
+		if(str_find_nocase(pGameType, "gores") != nullptr)
+			return CShowPoints::EProvider::LegitGores;
+		return CShowPoints::EProvider::None;
+	}
+
+	bool ParsePoints(CShowPoints::EProvider Provider, const json_value *pRoot, int *pPoints)
+	{
+		if(!IsJsonObject(pRoot) || !pPoints)
+			return false;
+
+		if(Provider == CShowPoints::EProvider::Ego ||
+			Provider == CShowPoints::EProvider::LegitGores ||
+			Provider == CShowPoints::EProvider::LegitDdrace)
+		{
+			const json_value *pPointsVal = json_object_get(pRoot, "points");
+			if(pPointsVal == &json_value_none)
+				return false;
+			if(pPointsVal->type == json_integer)
+			{
+				*pPoints = (int)pPointsVal->u.integer;
+				return true;
+			}
+			if(pPointsVal->type == json_double)
+			{
+				*pPoints = (int)pPointsVal->u.dbl;
+				return true;
+			}
+			return false;
+		}
+
+		const json_value *pPointsObj = json_object_get(pRoot, "points");
+		if(!IsJsonObject(pPointsObj))
+			return false;
+
+		const json_value *pPointsVal = json_object_get(pPointsObj, "points");
 		if(pPointsVal == &json_value_none)
 			return false;
 		if(pPointsVal->type == json_integer)
@@ -40,26 +79,6 @@ bool ParsePoints(CShowPoints::EProvider Provider, const json_value *pRoot, int *
 		}
 		return false;
 	}
-
-	const json_value *pPointsObj = json_object_get(pRoot, "points");
-	if(!IsJsonObject(pPointsObj))
-		return false;
-
-	const json_value *pPointsVal = json_object_get(pPointsObj, "points");
-	if(pPointsVal == &json_value_none)
-		return false;
-	if(pPointsVal->type == json_integer)
-	{
-		*pPoints = (int)pPointsVal->u.integer;
-		return true;
-	}
-	if(pPointsVal->type == json_double)
-	{
-		*pPoints = (int)pPointsVal->u.dbl;
-		return true;
-	}
-	return false;
-}
 }
 
 bool CShowPoints::Enabled() const
@@ -69,16 +88,26 @@ bool CShowPoints::Enabled() const
 
 int CShowPoints::ProviderIndex(EProvider Provider)
 {
-	return Provider == EProvider::Ego ? 1 : 0;
+	switch(Provider)
+	{
+	case EProvider::Ego:
+		return 1;
+	case EProvider::LegitGores:
+		return 2;
+	case EProvider::LegitDdrace:
+		return 3;
+	case EProvider::None:
+	case EProvider::Ddnet:
+		return 0;
+	}
+	return 0;
 }
 
 const char *CShowPoints::CurrentCommunityId() const
 {
 	m_aCommunityIdBuf[0] = '\0';
 
-	CServerInfo ServerInfo;
-	mem_zero(&ServerInfo, sizeof(ServerInfo));
-	Client()->GetServerInfo(&ServerInfo);
+	const CServerInfo &ServerInfo = Client()->ServerInfo();
 
 	if(ServerInfo.m_aCommunityId[0] != '\0')
 	{
@@ -107,6 +136,8 @@ CShowPoints::EProvider CShowPoints::CurrentProvider() const
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return EProvider::None;
 
+	const CServerInfo &ServerInfo = Client()->ServerInfo();
+	const IServerBrowser::CServerEntry *pEntry = ServerBrowser()->Find(Client()->ServerAddress());
 	const char *pCommunityId = CurrentCommunityId();
 	if(pCommunityId[0] != '\0')
 	{
@@ -116,15 +147,41 @@ CShowPoints::EProvider CShowPoints::CurrentProvider() const
 			return EProvider::Ego;
 	}
 
-	CServerInfo ServerInfo;
-	mem_zero(&ServerInfo, sizeof(ServerInfo));
-	Client()->GetServerInfo(&ServerInfo);
-	// Avoid matching unrelated names that merely contain "ego" (e.g. "Diego").
 	if(str_find_nocase(ServerInfo.m_aName, "EGO |") ||
 		str_find_nocase(ServerInfo.m_aName, "eternal-gores") ||
 		str_find_nocase(ServerInfo.m_aName, "eternal gores"))
 	{
 		return EProvider::Ego;
+	}
+
+	const bool IsLegit = str_comp_nocase(pCommunityId, "legit") == 0 ||
+			     str_find_nocase(ServerInfo.m_aName, "Legit Network") != nullptr;
+	if(IsLegit)
+	{
+		EProvider Provider = LegitProviderFromGameType(ServerInfo.m_aGameType);
+		if(Provider != EProvider::None)
+			return Provider;
+
+		if(GameClient()->m_ConnectServerInfo.has_value())
+		{
+			Provider = LegitProviderFromGameType(GameClient()->m_ConnectServerInfo->m_aGameType);
+			if(Provider != EProvider::None)
+				return Provider;
+		}
+
+		if(pEntry)
+		{
+			Provider = LegitProviderFromGameType(pEntry->m_Info.m_aGameType);
+			if(Provider != EProvider::None)
+				return Provider;
+		}
+
+		Provider = LegitProviderFromGameType(GameClient()->m_GameInfo.m_aGameType);
+		if(Provider != EProvider::None)
+			return Provider;
+
+		if(str_find_nocase(ServerInfo.m_aName, "Gores") != nullptr)
+			return EProvider::LegitGores;
 	}
 
 	return EProvider::None;
@@ -133,23 +190,6 @@ CShowPoints::EProvider CShowPoints::CurrentProvider() const
 bool CShowPoints::ActiveOnCurrentServer() const
 {
 	return Enabled() && CurrentProvider() != EProvider::None;
-}
-
-void CShowPoints::MakeLowerAscii(char *pBuf, int Size, const char *pSrc)
-{
-	if(!pBuf || Size <= 0)
-		return;
-
-	int Out = 0;
-	for(int i = 0; pSrc && pSrc[i] && Out + 1 < Size; i++)
-	{
-		const unsigned char C = (unsigned char)pSrc[i];
-		if(C >= 'A' && C <= 'Z')
-			pBuf[Out++] = (char)(C - 'A' + 'a');
-		else
-			pBuf[Out++] = (char)C;
-	}
-	pBuf[Out] = '\0';
 }
 
 bool CShowPoints::IsCacheFresh(const SCacheEntry &Entry) const
@@ -167,12 +207,7 @@ bool CShowPoints::IsQueuedOrInFlight(const std::string &Name) const
 		if(Queued == Name)
 			return true;
 	}
-	for(const SInFlight &InFlight : m_vInFlight)
-	{
-		if(InFlight.m_Name == Name)
-			return true;
-	}
-	return false;
+	return std::ranges::any_of(m_vInFlight, [&Name](const SInFlight &InFlight) { return InFlight.m_Name == Name; });
 }
 
 bool CShowPoints::TryGetPoints(const char *pName, int *pPoints) const
@@ -249,11 +284,15 @@ void CShowPoints::StartRequest(const std::string &Name, EProvider Provider)
 	char aUrl[512];
 	if(Provider == EProvider::Ego)
 	{
-		char aLower[64];
-		MakeLowerAscii(aLower, sizeof(aLower), Name.c_str());
-		char aEscapedLower[256];
-		EscapeUrl(aEscapedLower, sizeof(aEscapedLower), aLower);
-		str_format(aUrl, sizeof(aUrl), "https://eternal-gores.com/profile/%s.json", aEscapedLower);
+		char aEscaped[256];
+		EscapeUrl(aEscaped, sizeof(aEscaped), Name.c_str());
+		str_format(aUrl, sizeof(aUrl), "https://eternal-gores.com/api/profiles/by-nick/%s", aEscaped);
+	}
+	else if(Provider == EProvider::LegitGores || Provider == EProvider::LegitDdrace)
+	{
+		char aEscaped[256];
+		EscapeUrl(aEscaped, sizeof(aEscaped), Name.c_str());
+		str_format(aUrl, sizeof(aUrl), "https://legit.tw/api_points.php?name=%s&mode=%s", aEscaped, Provider == EProvider::LegitDdrace ? "ddrace" : "gores");
 	}
 	else
 	{
@@ -262,7 +301,8 @@ void CShowPoints::StartRequest(const std::string &Name, EProvider Provider)
 		str_format(aUrl, sizeof(aUrl), "https://ru.ddnet.org/players/?json2=%s", aEscaped);
 	}
 
-	std::shared_ptr<CHttpRequest> pReq = HttpGet(aUrl);
+	std::shared_ptr<IHttpRequest> pReq = HttpGet(aUrl);
+	pReq->MaxResponseSize(4 * 1024 * 1024);
 	pReq->Timeout(CTimeout{8000, 0, 500, 5});
 	pReq->LogProgress(HTTPLOG::FAILURE);
 	pReq->FailOnErrorStatus(false);
@@ -291,7 +331,7 @@ void CShowPoints::ProcessInFlight()
 
 		if(Job.m_pTask->State() == EHttpState::DONE && Job.m_pTask->StatusCode() == 200)
 		{
-			json_value *pRoot = Job.m_pTask->ResultJson();
+			json_value *pRoot = BestClient::ParseHttpJson(*Job.m_pTask, 32 * 1024 * 1024);
 			int Points = 0;
 			if(pRoot && ParsePoints(Job.m_Provider, pRoot, &Points))
 			{
@@ -325,8 +365,6 @@ void CShowPoints::PumpQueue()
 		return;
 	}
 
-	// Only clear when switching between real providers — not on first activation
-	// (m_LastProvider starts as None and would wipe a freshly filled queue).
 	if(m_LastProvider != EProvider::None && m_LastProvider != Provider)
 		ClearPending();
 	m_LastProvider = Provider;
@@ -355,6 +393,9 @@ void CShowPoints::OnUpdate()
 		return;
 	}
 
+	if(m_vInFlight.empty() && !GameClient()->m_Scoreboard.IsActive())
+		return;
+
 	if(CurrentProvider() == EProvider::None)
 	{
 		ClearPending();
@@ -364,7 +405,6 @@ void CShowPoints::OnUpdate()
 
 	ProcessInFlight();
 
-	// Only dequeue while the scoreboard is open — avoids background spam.
 	if(GameClient()->m_Scoreboard.IsActive())
 		PumpQueue();
 }

@@ -1,16 +1,23 @@
-#ifndef GAME_EDITOR_MULTIMAPPING_SESSION_H
-#define GAME_EDITOR_MULTIMAPPING_SESSION_H
+#ifndef GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H
+#define GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H
 
-#include <game/editor/component.h>
-#include <game/editor/multimapping/multimapping_protocol.h>
-#include <game/client/ui.h>
-#include <game/mapitems.h>
 #include <base/net.h>
 #include <base/system.h>
+
+#include <game/client/ui.h>
+#include <game/editor/component.h>
+#include <game/editor/multimapping/multimapping_protocol.h>
+#include <game/mapitems.h>
+
+#include <deque>
 #include <map>
-#include <set>
+#include <memory>
 #include <utility>
 #include <vector>
+
+class CLayerTiles;
+class CEditorHistory;
+class IEditorAction;
 
 class CMultiMappingSession : public CEditorComponent
 {
@@ -20,17 +27,16 @@ public:
 	void OnUpdate() override;
 	void OnRender(CUIRect View) override;
 
-	void NotifyTileEdit(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Flags);
-	// Tele layer
-	void NotifyTileEditTele(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Number, uint8_t Type);
-	// Speedup layer
-	void NotifyTileEditSpeedup(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Force, uint8_t MaxSpeed, int16_t Angle);
-	// Switch layer
-	void NotifyTileEditSwitch(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Flags, uint8_t Number, uint8_t SwitchType, uint8_t SwitchFlags, uint8_t Delay);
-	// Tune layer
-	void NotifyTileEditTune(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Number, uint8_t Type);
-	void NotifyStrokeEnd(); // call when mouse button released after drawing
-	void NotifyFullSync();  // call after undo/redo вЂ” checks all tile layers
+	void NotifyTileChange(const CLayerTiles *pLayer, int X, int Y);
+	void SyncTiles(int Group, int Layer, int X = 0, int Y = 0, int Width = -1, int Height = -1);
+	void NotifyShift(int Group, int Layer, int Direction, int Amount, bool Undo = false);
+	void UpdateTransfers();
+	void RememberEnvelopes();
+	std::vector<const void *> m_vEnvelopeOrder;
+	std::vector<std::vector<uint8_t>> m_vEnvelopes;
+	bool WaitingForMap() const { return m_State == STATE_LIVE && !m_MapReady; }
+	void NotifyLayerMove(int Group, int Layer, int Target);
+	void NotifyLayersMove(int From, std::vector<int> vLayers, int To, std::vector<int> vTargets);
 	void NotifyAddGroup(int InsertIdx = -1);
 	void NotifyDelGroup(int GroupIdx);
 	void NotifyAddLayer(int GroupIdx, int LayerIdx, int LayerType, const char *pName, int SubType = 0);
@@ -58,16 +64,22 @@ public:
 	void NotifyQuadPointProp(int GroupIdx, int LayerIdx, int QuadIdx, int PointIdx, int Prop, int Value);
 	void NotifyLayerFlags(int GroupIdx, int LayerIdx, int Flags);
 	void NotifyGroupProp(int GroupIdx, int PropId, int Value);
-	void NotifySettingAdd(const char *pCmd);
+	void NotifySettingAdd(int CmdIdx, const char *pCmd);
+	bool RequestHistory(CEditorHistory *pHistory, bool Undo);
+	void NotifyEnvelopeDelete(int Index);
+	void NotifyEnvelopeInsert(int Index, bool Restore);
+	void NotifyEnvelopeMove(int From, int To);
 	void NotifySettingDel(int CmdIdx);
 	void NotifySettingEdit(int CmdIdx, const char *pCmd);
 	void NotifySettingMove(int CmdIdx, int Direction);
 	void NotifyEditorSettings();
 	void StartMapTransfer(uint8_t TargetSlot = 0xFF); // called when STATE_LIVE and we are authority; TargetSlot 0xFF = broadcast to all others
-	bool IsLive() const { return m_State == STATE_LIVE; }
+	bool IsLive() const { return m_State == STATE_LIVE && m_MapReady; }
 	bool FindGroupAndLayer(const void *pLayerPtr, int &GroupIdx, int &LayerIdx) const;
 
-	static CUi::EPopupMenuFunctionResult PopupMultiMapping(void *pContext, CUIRect View, bool Active);
+	void OpenPopup(const CUIRect &Button);
+	void UpdatePopup();
+
 	static CUi::EPopupMenuFunctionResult PopupMultiMappingMain(void *pContext, CUIRect View, bool Active);
 	static CUi::EPopupMenuFunctionResult PopupMultiMappingCreate(void *pContext, CUIRect View, bool Active);
 	static CUi::EPopupMenuFunctionResult PopupMultiMappingJoin(void *pContext, CUIRect View, bool Active);
@@ -140,12 +152,8 @@ public:
 	bool m_ApplyingRemote = false;
 	// set while owner is loading a new map to transfer вЂ” prevents OnReset from disconnecting
 	bool m_OwnerLoadingMap = false;
-	// set when MAP_NEW received вЂ” processed next frame
-	bool m_PendingMapNew = false;
 	// set when map transfer should happen after save completes
 	bool m_PendingMapTransfer = false;
-	// envelope sync: track undo stack size to detect changes
-	int m_LastEnvUndoSize = 0;
 	bool m_EnvDirty = false;
 	// set when no OTHER peer is currently connected while session is LIVE
 	// (i.e. we're alone in the room) вЂ” not triggered by any single peer among
@@ -155,7 +163,10 @@ public:
 	bool m_LocalTestingActive = false;
 
 	// status log вЂ” up to 4 recent entries shown in menubar
-	struct SLogEntry { char m_aText[128]; };
+	struct SLogEntry
+	{
+		char m_aText[128];
+	};
 	static const int LOG_CAPACITY = 4;
 	SLogEntry m_aLog[LOG_CAPACITY] = {};
 	int m_LogCount = 0;
@@ -169,30 +180,25 @@ public:
 	// ping/pong RTT measurement — sent every ~2s while STATE_LIVE
 	int64_t m_LastPingSentTime = 0;
 	int64_t m_LastPingTime = 0;
-	int m_PingMs = -1;                    // -1 = no measurement yet
+	int m_PingMs = -1; // -1 = no measurement yet
 
-	// deferred SYNC_REQUEST: when we receive SYNC_CHECK with a mismatched CRC,
-	// wait 500ms before sending SYNC_REQUEST вЂ” gives TILE_RELAY packets time to arrive
-	struct SPendingSyncRequest
+	uint64_t m_Revision = 0;
+	uint64_t m_LastRemoteRevision = 0;
+	struct SPendingEdit
 	{
-		int m_GroupIdx = -1;
-		int m_LayerIdx = -1;
-		int64_t m_RequestAfter = 0; // time_get() value after which to send
+		uint64_t m_Revision;
+		std::vector<uint8_t> m_vPayload;
 	};
-	std::vector<SPendingSyncRequest> m_vPendingSyncRequests;
-
-	// deferred SYNC_DATA responses: queued in HandleMessage, sent in
-	// OnBackgroundUpdate a few rows at a time — a full 1000Г—1000 layer dump is
-	// ~4MB, which used to be pushed into the send queue in one go and trip its
-	// own overflow guard (killing the session outright).
-	struct SPendingSyncResponse
-	{
-		int m_GroupIdx = -1;
-		int m_LayerIdx = -1;
-		int m_Row = 0;      // next row to send
-		int m_Phase = 0;    // 0 = CTile rows, 1 = special (tele/speedup/switch/tune) rows
-	};
-	std::vector<SPendingSyncResponse> m_vPendingSyncResponses;
+	std::deque<SPendingEdit> m_PendingEdits;
+	size_t m_PendingBytes = 0;
+	size_t m_SentEdits = 0;
+	size_t m_StructuralEdits = 0;
+	void FeedEdits();
+	void ReceiveEdit(const uint8_t *pData, int Size, bool Structural);
+	bool m_MapReady = false;
+	bool m_ResendMap = false;
+	bool m_Replaying = false;
+	int m_RecvOffset = 0;
 
 	// outgoing map transfer: the file is held here and fed into the send queue
 	// a bounded number of chunks per tick, so a 20MB map can't overflow the
@@ -201,13 +207,15 @@ public:
 	int m_MapSendOffset = 0;
 	bool m_MapSendActive = false;
 
-	int64_t m_LastFullSyncTime = 0;
-
 	// layer index cache вЂ” maps CLayer pointer to (GroupIdx, LayerIdx)
 	// invalidated by NotifyAddLayer/NotifyDelLayer/NotifyAddGroup/NotifyDelGroup
 	mutable std::map<const void *, std::pair<int, int>> m_LayerIndexCache;
 	mutable bool m_LayerCacheValid = false;
-	void InvalidateLayerCache() { m_LayerCacheValid = false; m_LayerIndexCache.clear(); }
+	void InvalidateLayerCache()
+	{
+		m_LayerCacheValid = false;
+		m_LayerIndexCache.clear();
+	}
 
 	// map transfer вЂ” receiver side
 	bool m_MapTransferActive = false;
@@ -216,33 +224,12 @@ public:
 	char m_aMapTransferName[256] = {};
 	std::vector<uint8_t> m_vMapTransferBuf;
 
-	struct STileEditEntry
-	{
-		int m_GroupIdx;
-		int m_LayerIdx;
-		int m_TileX;
-		int m_TileY;
-		uint8_t m_Index;
-		uint8_t m_Flags;
-		// ExtraType: 0=none, 1=tele, 2=speedup, 3=switch, 4=tune
-		uint8_t m_ExtraType = 0;
-		uint8_t m_ExNumber = 0;
-		uint8_t m_ExType = 0;
-		uint8_t m_ExForce = 0;
-		uint8_t m_ExMaxSpeed = 0;
-		int16_t m_ExAngle = 0;
-		uint8_t m_ExSwitchFlags = 0;
-		uint8_t m_ExDelay = 0;
-	};
-	std::vector<STileEditEntry> m_vPendingTileEdits;
-
-	// layers touched during current mouse stroke вЂ” flushed on NotifyStrokeEnd
-	std::set<std::pair<int, int>> m_DirtyLayers;
+	std::map<std::pair<int, int>, MultiMappingProtocol::CTileBatch> m_TileBatches;
 
 	void Connect(const char *pRoomCode, bool Create);
 	void Disconnect();
 	void OpenSocket();
-	void CloseSocket();
+	void CloseSocket(bool PreserveEdits = false);
 	void DrainSendBuf();
 	bool DrainQueue(std::vector<uint8_t> &vBuf, int &Offset, int &FrameEnd);
 	void SendFrame(const std::vector<uint8_t> &vPayload);
@@ -250,12 +237,11 @@ public:
 	void SendHello();
 	void SendHeartbeat();
 	void SendCursor(float WorldX, float WorldY);
-	void SendTileEdit(int GroupIdx, int LayerIdx, int TileX, int TileY, uint8_t Index, uint8_t Flags);
-	void SendTileEditExtra(const STileEditEntry &Entry);
-	void FlushTileEdits();
-	void SendSyncCheck(int GroupIdx, int LayerIdx);
-	void SendSyncRequest(int GroupIdx, int LayerIdx);
-	bool SendSyncDataRows(SPendingSyncResponse &Resp);
+	void FlushEdits();
+	void QueueFrame(const std::vector<uint8_t> &vPayload);
+	std::vector<uint8_t> m_vQuadBatch;
+	void Fail(const char *pReason, bool PreserveEdits = false);
+	void ApplyTiles(MultiMappingProtocol::CPacketReader &Reader, std::span<const uint8_t> Edit);
 	void SendStructAddGroup(int InsertIdx);
 	void SendStructDelGroup(int GroupIdx);
 	void SendStructAddLayer(int GroupIdx, int LayerIdx, int LayerType, const char *pName, int SubType = 0);
@@ -282,7 +268,7 @@ public:
 	void SendQuadPointProp(int GroupIdx, int LayerIdx, int QuadIdx, int PointIdx, int Prop, int Value);
 	void SendLayerFlags(int GroupIdx, int LayerIdx, int Flags);
 	void SendGroupProp(int GroupIdx, int PropId, int Value);
-	void SendSettingAdd(const char *pCmd);
+	void SendSettingAdd(int CmdIdx, const char *pCmd);
 	void SendSettingDel(int CmdIdx);
 	void SendSettingEdit(int CmdIdx, const char *pCmd);
 	void SendSettingMove(int CmdIdx, int Direction);
@@ -300,11 +286,25 @@ public:
 	void AppendAuth(std::vector<uint8_t> &vPacket) const;
 
 private:
-	static uint32_t CalcLayerCRC(const uint8_t *pTiles, int Count, uint32_t InitCrc = 0xFFFFFFFFu);
-	// returns the slot of the current map authority (self if we're the creator), or 0xFF if unknown
-	uint8_t FindAuthoritySlot() const;
-	// push a local envelope edit: authority broadcasts to everyone, non-authority pushes to authority only
+	SPopupMenuId m_PopupId;
+	float PopupHeight() const;
+	float PopupErrorHeight() const;
+	bool ShowsPopupRosterSlot(int Slot) const;
+	bool ShowsPopupTransfer() const;
+	static CUi::EPopupMenuFunctionResult PopupMultiMapping(void *pContext, CUIRect View, bool Active);
+
+	CEditorHistory *m_pRequestedHistory = nullptr;
+	std::weak_ptr<IEditorAction> m_pRequestedAction;
+	int m_HistorySteps = 0;
+	bool m_HistoryRequested = false;
+	bool m_ExecutingHistory = false;
+	bool m_EndHistory = false;
+	bool m_RemoteEvent = false;
+	void RunHistory();
+	void InvalidateHistory(std::span<const uint8_t> Edit);
+	void UpdateEnvelopeCache(int Index, int Other, bool Move);
+	void ExcludeTiles(CLayerTiles *pLayer, int X, int Y, int Count);
 	void TriggerEnvelopeResync();
 };
 
-#endif // GAME_EDITOR_MULTIMAPPING_SESSION_H
+#endif // GAME_EDITOR_MULTIMAPPING_MULTIMAPPING_SESSION_H

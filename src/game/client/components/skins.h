@@ -18,8 +18,9 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
-class CHttpRequest;
+class IHttpRequest;
 
 class CSkins : public CComponent
 {
@@ -34,6 +35,7 @@ private:
 		CImageInfo m_InfoGrayscale;
 		CSkin::CSkinMetrics m_Metrics;
 		ColorRGBA m_BloodColor;
+		std::shared_ptr<const SAnimatedSkinMask> m_pAnimatedSkinMask; // bestclient
 	};
 
 	/**
@@ -72,6 +74,7 @@ public:
 			 * Skin should be downloaded (or loaded from downloadedskins).
 			 */
 			DOWNLOAD,
+			CACHED,
 		};
 
 		enum class EState
@@ -132,6 +135,8 @@ public:
 		bool m_Vanilla;
 		bool m_Special;
 		bool m_AlwaysLoaded;
+		bool m_CacheAvailable;
+		bool m_CacheOnly;
 
 		EState m_State = EState::UNLOADED;
 		std::unique_ptr<CSkin> m_pSkin = nullptr;
@@ -150,6 +155,7 @@ public:
 		 */
 		std::optional<std::list<std::string_view>::iterator> m_UsageEntryIterator;
 
+		bool IsSuppressedForGame() const; // bestclient
 		EState DetermineInitialState() const;
 		void SetState(EState State);
 	};
@@ -238,6 +244,8 @@ public:
 	void Refresh(TSkinLoadedCallback &&SkinLoadedCallback);
 	CSkinLoadingStats LoadingStats() const;
 	CSkinList &SkinList();
+	const std::vector<CSkinContainer *> &LocalSkinList();
+	const CSkin *FindLocalSkin(const char *pName);
 
 	const CSkinContainer *FindContainerOrNullptr(const char *pName);
 	const CSkin *FindOrNullptr(const char *pName);
@@ -250,6 +258,7 @@ public:
 	void RandomizeSkin(int Dummy);
 
 	const char *SkinPrefix() const;
+	uint64_t Revision() const { return m_Revision; }
 
 	static bool IsSpecialSkin(const char *pName);
 
@@ -269,13 +278,14 @@ private:
 	class CSkinLoadJob : public CAbstractSkinLoadJob
 	{
 	public:
-		CSkinLoadJob(CSkins *pSkins, const char *pName, int StorageType);
+		CSkinLoadJob(CSkins *pSkins, const char *pName, int StorageType, bool Cached);
 
 	protected:
 		void Run() override;
 
 	private:
 		int m_StorageType;
+		bool m_Cached;
 	};
 
 	class CSkinDownloadJob : public CAbstractSkinLoadJob
@@ -290,7 +300,7 @@ private:
 
 	private:
 		CLock m_Lock;
-		std::shared_ptr<CHttpRequest> m_pGetRequest GUARDED_BY(m_Lock);
+		std::shared_ptr<IHttpRequest> m_pGetRequest GUARDED_BY(m_Lock);
 	};
 
 	std::unordered_map<std::string_view, std::unique_ptr<CSkinContainer>> m_Skins;
@@ -302,10 +312,14 @@ private:
 	std::list<std::string_view> m_SkinsUsageList;
 
 	CSkinList m_SkinList;
+	std::vector<CSkinContainer *> m_vLocalSkins;
+	bool m_LocalSkinListNeedsUpdate = true;
 	std::set<std::string> m_Favorites;
 
 	CSkin m_PlaceholderSkin;
 	char m_aEventSkinPrefix[MAX_SKIN_LENGTH];
+	uint64_t m_Revision = 1;
+	bool m_HasPendingFinishedSkins = false;
 
 	bool LoadSkinData(const char *pName, CSkinLoadData &Data) const;
 	void LoadSkinFinish(CSkinContainer *pSkinContainer, const CSkinLoadData &Data);

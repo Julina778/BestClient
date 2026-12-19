@@ -3,24 +3,25 @@
 #define GAME_CLIENT_COMPONENTS_BESTCLIENT_VOICE_VOICE_H
 
 #include "protocol.h"
-#include "../subsystem_runtime.h"
+
+#include <base/net.h>
+#include <base/vmath.h>
+
+#include <engine/console.h>
+#include <engine/shared/host_lookup.h>
 
 #include <game/client/component.h>
 #include <game/client/ui.h>
 
-#include <base/net.h>
-#include <base/system.h>
-
-#include <engine/console.h>
-
 #include <SDL_audio.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <limits>
-#include <optional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,14 +29,32 @@
 
 struct OpusEncoder;
 struct OpusDecoder;
-class CHttpRequest;
+class IHttpRequest;
+
+namespace BestClientVoice
+{
+	template<size_t Capacity>
+	class CFixedSampleRingBuffer
+	{
+	public:
+		size_t PushBack(const int16_t *pData, size_t Count);
+		size_t PopFront(int16_t *pDst, size_t Count);
+		size_t DiscardFront(size_t Count);
+		size_t Size() const;
+		void Clear();
+
+	private:
+		std::array<int16_t, Capacity> m_aData = {};
+		size_t m_Head = 0;
+		size_t m_Size = 0;
+	};
+}
 
 class CVoiceChat : public CComponent
 {
 public:
 	int Sizeof() const override { return sizeof(*this); }
 
-	// Voice moderation — public interface for the moderation popup in the settings menu
 	struct SModPlayer
 	{
 		uint16_t m_SessionId = 0;
@@ -58,87 +77,17 @@ public:
 	void OnUpdate() override;
 	void OnShutdown() override;
 	bool IsClientTalking(int ClientId) const;
+	bool IsNameMuted(const char *pName) const;
+	int GetNameVolumePercent(const char *pName) const;
 	void RenderHudTalkingIndicator(float HudWidth, float HudHeight, bool ForcePreview = false);
 	void RenderHudMuteStatusIndicator(float HudWidth, float HudHeight, bool ForcePreview = false);
 	CUIRect GetHudTalkingIndicatorRect(float HudWidth, float HudHeight, bool ForcePreview = false) const;
 	CUIRect GetHudMuteStatusIndicatorRect(float HudWidth, float HudHeight, bool ForcePreview = false) const;
-	// Renders only the voice settings block for the Others settings tab.
 	void RenderMenuSettingsBlock(const CUIRect &View, float RevealPhase = 1.0f);
-	// Returns dynamic height for the voice settings block in menus.
 	float GetMenuSettingsBlockHeight(float RevealPhase = 1.0f) const;
-	// Handles chat commands (!vmute, !vunmute, !volume, !vradius). Returns true if consumed locally (not sent to server).
 	bool TryHandleChatCommand(const char *pLine);
 
 private:
-	template<size_t Capacity>
-	class CFixedSampleRingBuffer
-	{
-	public:
-		size_t PushBack(const int16_t *pData, size_t Count)
-		{
-			if(Count == 0 || pData == nullptr || Capacity == 0)
-				return 0;
-
-			if(Count >= Capacity)
-			{
-				pData += Count - Capacity;
-				Count = Capacity;
-				Clear();
-			}
-
-			const size_t Overflow = m_Size + Count > Capacity ? m_Size + Count - Capacity : 0;
-			if(Overflow > 0)
-				DiscardFront(Overflow);
-
-			size_t Tail = (m_Head + m_Size) % Capacity;
-			size_t Remaining = Count;
-			size_t Offset = 0;
-			while(Remaining > 0)
-			{
-				const size_t Chunk = minimum(Remaining, Capacity - Tail);
-				for(size_t i = 0; i < Chunk; ++i)
-					m_aData[Tail + i] = pData[Offset + i];
-				Tail = (Tail + Chunk) % Capacity;
-				Offset += Chunk;
-				Remaining -= Chunk;
-			}
-			m_Size += Count;
-			return Overflow;
-		}
-
-		size_t PopFront(int16_t *pDst, size_t Count)
-		{
-			if(Count == 0 || pDst == nullptr)
-				return 0;
-			const size_t Actual = minimum(Count, m_Size);
-			for(size_t i = 0; i < Actual; ++i)
-				pDst[i] = m_aData[(m_Head + i) % Capacity];
-			DiscardFront(Actual);
-			return Actual;
-		}
-
-		size_t DiscardFront(size_t Count)
-		{
-			const size_t Actual = minimum(Count, m_Size);
-			m_Head = (m_Head + Actual) % Capacity;
-			m_Size -= Actual;
-			return Actual;
-		}
-
-		size_t Size() const { return m_Size; }
-		constexpr size_t CapacityValue() const { return Capacity; }
-		void Clear()
-		{
-			m_Head = 0;
-			m_Size = 0;
-		}
-
-	private:
-		std::array<int16_t, Capacity> m_aData = {};
-		size_t m_Head = 0;
-		size_t m_Size = 0;
-	};
-
 	enum ERuntimeState
 	{
 		RUNTIME_STOPPED = 0,
@@ -158,7 +107,7 @@ private:
 	struct CRemotePeer
 	{
 		OpusDecoder *m_pDecoder = nullptr;
-		CFixedSampleRingBuffer<BestClientVoice::FRAME_SIZE * 8> m_DecodedPcm;
+		BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::FRAME_SIZE * 8> m_DecodedPcm;
 		int64_t m_LastReceiveTick = 0;
 		int64_t m_LastArrivalTick = 0;
 		uint16_t m_LastSequence = 0;
@@ -174,20 +123,41 @@ private:
 	struct CVoiceServerEntry
 	{
 		std::string m_Name;
-		std::string m_Address;
-		int m_Flag = 0;
 		NETADDR m_Addr = NETADDR_ZEROED;
-		bool m_HasAddr = false;
 		int m_PingMs = -1;
 		uint16_t m_PingToken = 0;
 		int64_t m_LastPingSendTick = 0;
 		bool m_PingInFlight = false;
 	};
 
+	class CServerListJob : public IJob
+	{
+		std::shared_ptr<IHttpRequest> m_pTask;
+		void Run() override;
+
+	public:
+		explicit CServerListJob(const std::shared_ptr<IHttpRequest> &pTask) :
+			m_pTask(pTask)
+		{
+			Abortable(true);
+		}
+		std::vector<CVoiceServerEntry> m_vServers;
+		std::vector<CVoiceServerEntry> m_vPreview;
+		std::atomic<bool> m_PreviewReady{false};
+	};
+
+	enum class EVoiceNetOpen
+	{
+		FAILED,
+		PENDING,
+		READY,
+	};
+
 	NETSOCKET m_Socket = nullptr;
 	NETSOCKET m_SecondarySocket = nullptr;
 	NETSOCKET m_ServerListPingSocket = nullptr;
 	NETADDR m_ServerAddr = NETADDR_ZEROED;
+	std::shared_ptr<CHostLookup> m_pHostLookup;
 	bool m_HasServerAddr = false;
 	bool m_Registered = false;
 	bool m_SecondaryRegistered = false;
@@ -205,16 +175,13 @@ private:
 	bool m_HelloResetPending = false;
 	bool m_SecondaryHelloResetPending = false;
 
-	// Challenge-response state for primary socket
 	bool m_ChallengeActive = false;
 	uint8_t m_ChallengeNonce[BestClientVoice::CHALLENGE_NONCE_SIZE] = {};
-	std::vector<uint8_t> m_PendingHelloPayload; // hello body sent before challenge arrived
-	// Challenge-response state for secondary socket
+	std::vector<uint8_t> m_PendingHelloPayload;
 	bool m_SecondaryChallengeActive = false;
 	uint8_t m_SecondaryChallengeNonce[BestClientVoice::CHALLENGE_NONCE_SIZE] = {};
 	std::vector<uint8_t> m_SecondaryPendingHelloPayload;
 	ERuntimeState m_RuntimeState = RUNTIME_STOPPED;
-	ESubsystemRuntimeState m_SubsystemState = ESubsystemRuntimeState::DISABLED;
 
 	SDL_AudioDeviceID m_CaptureDevice = 0;
 	SDL_AudioDeviceID m_PlaybackDevice = 0;
@@ -222,8 +189,8 @@ private:
 	SDL_AudioSpec m_PlaybackSpec = {};
 	OpusEncoder *m_pEncoder = nullptr;
 
-	CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_CapturePcm;
-	CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_MicMonitorPcm;
+	BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_CapturePcm;
+	BestClientVoice::CFixedSampleRingBuffer<BestClientVoice::SAMPLE_RATE * 2> m_MicMonitorPcm;
 	std::unordered_map<uint16_t, CRemotePeer> m_Peers;
 	std::unordered_map<uint16_t, int> m_PeerVolumePercent;
 	std::unordered_set<std::string> m_MutedNameKeys;
@@ -264,24 +231,30 @@ private:
 	int m_LastOutputDevice = -2;
 	std::vector<CVoiceServerEntry> m_vServerEntries;
 	std::vector<CButtonContainer> m_ServerRowButtons;
-	std::shared_ptr<CHttpRequest> m_pServerListTask = nullptr;
+	std::shared_ptr<IHttpRequest> m_pServerListTask = nullptr;
+	std::shared_ptr<CServerListJob> m_pServerListJob;
 	std::string m_AdvertisedRoomKey;
 	std::string m_AdvertisedPlayerName;
 	int m_AdvertisedGameClientId = BestClientVoice::INVALID_GAME_CLIENT_ID - 1;
 	int m_AdvertisedTeam = std::numeric_limits<int>::min();
+	CUuid m_ClientInstanceId = UUID_ZEROED;
+	uint8_t m_LinkToken[BestClientVoice::LINK_TOKEN_SIZE] = {};
+	bool m_HasLinkToken = false;
+	bool m_OfficialRejected = false;
+	int64_t m_LastUnofficialNoticeTick = 0;
 	std::string m_SecondaryAdvertisedRoomKey;
 	std::string m_SecondaryAdvertisedPlayerName;
 	int m_SecondaryAdvertisedGameClientId = BestClientVoice::INVALID_GAME_CLIENT_ID - 1;
 	int m_SecondaryAdvertisedTeam = std::numeric_limits<int>::min();
+	CUuid m_SecondaryClientInstanceId = UUID_ZEROED;
 	float m_EnableYourGroupRevealPhase = 0.0f;
 	bool m_LastUseTeam0Mode = false;
 	bool m_LastEnableYourGroup = false;
 
-	// Voice moderation
 	bool m_ModAuthed = false;
 	bool m_ModAuthFailed = false;
 	bool m_ModAuthPending = false;
-	std::string m_PendingModKey; // key held in memory until challenge arrives; cleared after response
+	std::string m_PendingModKey;
 	bool m_IsMutedByMod = false;
 	int64_t m_MutedByModNotifyTick = 0;
 	std::vector<SModPlayer> m_vModPlayers;
@@ -313,7 +286,9 @@ private:
 	bool ShouldKeepVoicePipelineActive() const;
 	bool ShouldUseSecondaryTeamConnection() const;
 	bool HasPendingPlaybackAudio() const;
-	bool OpenNetworking();
+	bool IsHostLookupPending() const;
+	void ResetFailedHostLookup();
+	EVoiceNetOpen OpenNetworking();
 	bool OpenSecondaryNetworking();
 	void CloseNetworking();
 	void CloseSecondaryNetworking();
@@ -338,6 +313,7 @@ private:
 	void ProcessPlayback();
 	void CleanupPeers();
 	bool ShouldTransmit() const;
+	void NotifyUnofficialTalkAttempt();
 	bool IsInGameOnlyBlocked() const;
 	int LocalTeam() const;
 	int LocalVoiceTeam() const;
@@ -366,6 +342,7 @@ private:
 	void CloseServerListPingSocket();
 	void LoadMutedNamesFromFile();
 	void SaveMutedNamesToFile();
+	void SyncNameLists();
 	std::string EffectiveServerAddress() const;
 	const char *EffectiveServerLabel() const;
 	bool IsManagedServerConfig() const;
