@@ -3084,6 +3084,8 @@ if(CLIENT)
     components/bestclient/optimizer.h
     components/bestclient/physicball.cpp
     components/bestclient/physicball.h
+    components/bestclient/player_status.cpp
+    components/bestclient/player_status.h
     components/bestclient/process_priority.cpp
     components/bestclient/process_priority.h
     components/bestclient/profile_assets.cpp
@@ -3112,6 +3114,7 @@ if(CLIENT)
     components/bestclient/snow_input.h # bestclient
     components/bestclient/spec_pause_radio.cpp
     components/bestclient/spec_pause_radio.h
+    components/bestclient/spectator_friends.h # alclient
     components/bestclient/subsystem_runtime.h
     components/bestclient/training/training_catalog.cpp # bestclient
     components/bestclient/training/training_catalog.h

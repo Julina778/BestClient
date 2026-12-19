@@ -661,6 +661,12 @@ MACRO_CONFIG_INT(ClLaserPathOthers, al_laser_path_others, 0, 0, 1, CFGFLAG_CLIEN
 MACRO_CONFIG_INT(ClShowDJ, al_show_jumps, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show remaining double jumps of a tee")
 MACRO_CONFIG_INT(ClShowJumpsSize, al_show_jumps_size, 80, 0, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Size of double jump indicators")
 
+// Show Settings Gear
+MACRO_CONFIG_INT(ClShowSettingsGear, al_show_settings_gear, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show gear icon above players who have settings open (vanilla PLAYERFLAG_IN_MENU)")
+
+// Spectator Friends
+MACRO_CONFIG_INT(ClSpectatorFriendsFirst, al_spectator_friends_first, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Spectator selector: show friends as a separate group at the front")
+
 // Scoreboard
 //MACRO_CONFIG_INT(ClScoreboardPoints, al_scoreboard_points, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show points on the scoreboard")
 

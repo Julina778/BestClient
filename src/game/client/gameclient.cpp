@@ -186,6 +186,7 @@ void CGameClient::OnConsoleInit()
 					      &m_Particles.m_RenderExplosions,
 					      &m_NamePlates,
 					      &m_ChatBubbles, // bestclient
+					      &m_PlayerStatus, // alclient
 					      &m_PhysicBalls, // bestclient
 					      &m_CursorTrail, // bestclient
 					      &m_BcUiAnimations, // bestclient

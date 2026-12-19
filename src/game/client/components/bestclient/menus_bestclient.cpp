@@ -1461,7 +1461,7 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 		const float TeeStatsHeight = TeeStatsTargetHeight * s_TeeStatsPhase;
 		const float TeeDJHeight = TeeDJTargetHeight * s_TeeDJPhase;
 
-		const float ContentHeight = LineSize + MarginSmall + LineSize + TeeStatsHeight + LineSize + TeeDJHeight;
+		const float ContentHeight = LineSize + MarginSmall + LineSize + TeeStatsHeight + LineSize + TeeDJHeight + LineSize;
 
 		CUIRect Content, Label, Visible;
 		BeginBlock(RightColumn, ContentHeight, Content);
@@ -1504,6 +1504,22 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 			Expand.HSplitTop(LineSize, &OptionRect, &Expand);
 			Ui()->DoScrollbarOption(&g_Config.m_ClShowJumpsSize, &g_Config.m_ClShowJumpsSize, &OptionRect, BcLocalize("Size of double jump"), 1, 150);
 		}
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClShowSettingsGear, BcLocalize("Show gear icon above players who have settings open"), &g_Config.m_ClShowSettingsGear, &Content, LineSize);
+		RightColumn.HSplitTop(MarginBetweenViews, nullptr, &RightColumn);
+	}
+
+	// Right Side --- Spectator Friends ---
+	{
+		const float ContentHeight = LineSize + MarginSmall + LineSize;
+
+		CUIRect Content, Label;
+		BeginBlock(RightColumn, ContentHeight, Content);
+
+		Content.HSplitTop(LineSize, &Label, &Content);
+		Ui()->DoLabel(&Label, BcLocalize("Spectator Friends"), HeadlineFontSize, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
+
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClSpectatorFriendsFirst, BcLocalize("Show friends first in spectator menu"), &g_Config.m_ClSpectatorFriendsFirst, &Content, LineSize);
 		RightColumn.HSplitTop(MarginBetweenViews, nullptr, &RightColumn);
 	}
 

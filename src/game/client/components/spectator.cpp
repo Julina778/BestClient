@@ -13,6 +13,7 @@
 
 #include <game/client/animstate.h>
 #include <game/client/components/bestclient/bestclient.h> // bestclient
+#include <game/client/components/bestclient/spectator_friends.h> // alclient
 #include <game/client/gameclient.h>
 #include <game/localization.h>
 
@@ -269,18 +270,30 @@ void CSpectator::OnRender()
 	float TeeSizeMod = 1.0f;
 	float RoundRadius = 30.0f;
 	bool MultiViewSelected = false;
-	int TotalPlayers = 0;
 	int PerLine = 8;
 	float BoxMove = -10.0f;
 	float BoxOffset = 0.0f;
 
-	for(const auto &pInfo : GameClient()->m_Snap.m_apInfoByDDTeamName)
+	// alclient: collect non-spectators (DD team + name order), then stably move friends to the front
+	struct SSpecEntry
+	{
+		const CNetObj_PlayerInfo *m_pInfo;
+		int m_DdTeam;
+		bool m_Friend;
+	};
+	SSpecEntry aDisplay[MAX_CLIENTS];
+	bool aIsFriend[MAX_CLIENTS];
+	int aDisplayOrder[MAX_CLIENTS];
+	int TotalPlayers = 0;
+	for(const CNetObj_PlayerInfo *pInfo : GameClient()->m_Snap.m_apInfoByDDTeamName)
 	{
 		if(!pInfo || pInfo->m_Team == TEAM_SPECTATORS)
 			continue;
-
+		aDisplay[TotalPlayers] = {pInfo, GameClient()->m_Teams.Team(pInfo->m_ClientId), GameClient()->m_aClients[pInfo->m_ClientId].m_Friend};
+		aIsFriend[TotalPlayers] = aDisplay[TotalPlayers].m_Friend;
 		++TotalPlayers;
 	}
+	const int FriendCount = bc_spectator_friends::BuildFriendFirstOrder(aIsFriend, TotalPlayers, aDisplayOrder, g_Config.m_ClSpectatorFriendsFirst != 0);
 
 	if(TotalPlayers > 96)
 	{
@@ -317,9 +330,21 @@ void CSpectator::OnRender()
 		ObjWidth = 600.0f;
 	}
 
+	// alclient: friends and others occupy separate columns, which may need one more column
+	const int TotalColumns = (FriendCount > 0 ? (FriendCount + PerLine - 1) / PerLine : 0) +
+				 (TotalPlayers - FriendCount + PerLine - 1) / PerLine;
+	ObjWidth = std::max(ObjWidth, ((TotalColumns - 1) * 290.0f + 340.0f) / 2.0f);
+
+	// bestclient: group titles take column height; grow the panel downwards so nothing is clipped
+	const float TitleHeight = std::clamp(LineHeight * 0.5f, 12.0f, 15.0f);
+	const float TitleFontSize = TitleHeight * 0.8f;
+	const float ExtraHeight = std::max(0.0f,
+		bc_spectator_friends::SplitColumnHeight(TotalPlayers, FriendCount, PerLine, LineHeight, TitleHeight) -
+		bc_spectator_friends::BaseMaxColumnHeight(TotalPlayers, PerLine, LineHeight));
+
 	const vec2 ScreenSize = vec2(Width, Height);
 	const vec2 ScreenCenter = ScreenSize / 2.0f;
-	CUIRect SpectatorRect = {Width / 2.0f - ObjWidth, Height / 2.0f - 300.0f, ObjWidth * 2.0f, 600.0f};
+	CUIRect SpectatorRect = {Width / 2.0f - ObjWidth, Height / 2.0f - 300.0f, ObjWidth * 2.0f, 600.0f + ExtraHeight};
 	CUIRect SpectatorMouseRect;
 	SpectatorRect.Margin(20.0f, &SpectatorMouseRect);
 
@@ -349,7 +374,7 @@ void CSpectator::OnRender()
 
 	// clamp mouse position to selector area
 	m_SelectorMouse.x = std::clamp(m_SelectorMouse.x, -(ObjWidth - 20.0f), ObjWidth - 20.0f);
-	m_SelectorMouse.y = std::clamp(m_SelectorMouse.y, -280.0f, 280.0f);
+	m_SelectorMouse.y = std::clamp(m_SelectorMouse.y, -280.0f, 280.0f + ExtraHeight);
 
 	const bool MousePressed = Input()->KeyPress(KEY_MOUSE_1) || m_TouchState.m_PrimaryPressed;
 
@@ -420,62 +445,64 @@ void CSpectator::OnRender()
 
 	int OldDDTeam = -1;
 
-	for(int i = 0, Count = 0; i < MAX_CLIENTS; ++i)
+	const auto DrawGroupTitle = [&](const char *pTitle, const ColorRGBA &TitleColor) {
+		const float TitleLeft = Width / 2.0f + x - 10.0f + BoxOffset;
+		const float TitleTop = Height / 2.0f + y + BoxMove;
+		TextRender()->TextColor(TitleColor);
+		TextRender()->Text(TitleLeft, TitleTop + (TitleHeight - TitleFontSize) / 2.0f, TitleFontSize, pTitle, -1.0f);
+		Graphics()->DrawRect(TitleLeft, TitleTop + TitleHeight - 1.0f, 270.0f - BoxOffset, 1.0f,
+			ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_NONE, 0.0f);
+		TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
+		y += TitleHeight;
+	};
+
+	int SectionRows = 0; // rows drawn in the current column of the current section
+	for(int i = 0; i < TotalPlayers; ++i)
 	{
-		if(!GameClient()->m_Snap.m_apInfoByDDTeamName[i] || GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_Team == TEAM_SPECTATORS)
-			continue;
-
-		++Count;
-
-		if(Count == PerLine + 1 || (Count > PerLine + 1 && (Count - 1) % PerLine == 0))
+		// friends and others each start their own column; within a section, wrap when a column is full
+		const bool SectionStart = i == 0 || i == FriendCount;
+		if(SectionStart)
+		{
+			if(i > 0)
+				x += 290.0f;
+			y = StartY;
+			SectionRows = 0;
+		}
+		else if(SectionRows == PerLine)
 		{
 			x += 290.0f;
 			y = StartY;
+			SectionRows = 0;
 		}
 
-		const CNetObj_PlayerInfo *pInfo = GameClient()->m_Snap.m_apInfoByDDTeamName[i];
-		int DDTeam = GameClient()->m_Teams.Team(pInfo->m_ClientId);
-		int NextDDTeam = 0;
+		if(FriendCount > 0 && i == 0)
+			DrawGroupTitle(BcLocalize("Friends"), color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClMessageFriendColor)));
+		else if(FriendCount > 0 && i == FriendCount)
+			DrawGroupTitle(BcLocalize("Others"), ColorRGBA(1.0f, 1.0f, 1.0f, 0.85f));
 
-		for(int j = i + 1; j < MAX_CLIENTS; j++)
-		{
-			const CNetObj_PlayerInfo *pInfo2 = GameClient()->m_Snap.m_apInfoByDDTeamName[j];
-
-			if(!pInfo2 || pInfo2->m_Team == TEAM_SPECTATORS)
-				continue;
-
-			NextDDTeam = GameClient()->m_Teams.Team(pInfo2->m_ClientId);
-			break;
-		}
-
-		if(OldDDTeam == -1)
-		{
-			for(int j = i - 1; j >= 0; j--)
-			{
-				const CNetObj_PlayerInfo *pInfo2 = GameClient()->m_Snap.m_apInfoByDDTeamName[j];
-
-				if(!pInfo2 || pInfo2->m_Team == TEAM_SPECTATORS)
-					continue;
-
-				OldDDTeam = GameClient()->m_Teams.Team(pInfo2->m_ClientId);
-				break;
-			}
-		}
+		const SSpecEntry &Entry = aDisplay[aDisplayOrder[i]];
+		const CNetObj_PlayerInfo *pInfo = Entry.m_pInfo;
+		const int SpectatorClientId = pInfo->m_ClientId;
+		const int DDTeam = Entry.m_DdTeam;
+		// break team background at section and column boundaries
+		const bool StartsGroup = SectionRows == 0;
+		const bool EndsGroup = i + 1 == TotalPlayers || SectionRows + 1 == PerLine || i + 1 == FriendCount;
+		const int NextDDTeam = EndsGroup ? 0 : aDisplay[aDisplayOrder[i + 1]].m_DdTeam;
 
 		if(DDTeam != TEAM_FLOCK)
 		{
 			const ColorRGBA Color = GameClient()->GetDDTeamColor(DDTeam).WithAlpha(0.5f);
 			int Corners = 0;
-			if(OldDDTeam != DDTeam)
+			if(StartsGroup || OldDDTeam != DDTeam)
 				Corners |= IGraphics::CORNER_TL | IGraphics::CORNER_TR;
-			if(NextDDTeam != DDTeam)
+			if(EndsGroup || NextDDTeam != DDTeam)
 				Corners |= IGraphics::CORNER_BL | IGraphics::CORNER_BR;
 			Graphics()->DrawRect(Width / 2.0f + x - 10.0f + BoxOffset, Height / 2.0f + y + BoxMove, 270.0f - BoxOffset, LineHeight, Color, Corners, RoundRadius);
 		}
 
 		OldDDTeam = DDTeam;
 
-		if((Client()->State() == IClient::STATE_DEMOPLAYBACK && GameClient()->m_DemoSpecId == GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId) || (Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->ViewSpecInfo().m_SpectatorId == GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId)) // bestclient
+		if((Client()->State() == IClient::STATE_DEMOPLAYBACK && GameClient()->m_DemoSpecId == SpectatorClientId) || (Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->ViewSpecInfo().m_SpectatorId == SpectatorClientId)) // bestclient
 		{
 			Graphics()->DrawRect(Width / 2.0f + x - 10.0f + BoxOffset, Height / 2.0f + y + BoxMove, 270.0f - BoxOffset, LineHeight, ColorRGBA(1.0f, 1.0f, 1.0f, 0.25f), IGraphics::CORNER_ALL, RoundRadius);
 		}
@@ -484,7 +511,7 @@ void CSpectator::OnRender()
 		if(m_SelectorMouse.x >= x - 10.0f && m_SelectorMouse.x < x + 260.0f &&
 			m_SelectorMouse.y >= y - (LineHeight / 6.0f) && m_SelectorMouse.y < y + (LineHeight * 5.0f / 6.0f))
 		{
-			m_SelectedSpectatorId = GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId;
+			m_SelectedSpectatorId = SpectatorClientId;
 			PlayerSelected = true;
 			if(MousePressed)
 			{
@@ -519,7 +546,7 @@ void CSpectator::OnRender()
 		}
 		float TeeAlpha;
 		if(Client()->State() == IClient::STATE_DEMOPLAYBACK &&
-			!GameClient()->ViewCharacter(GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId).m_Active) // bestclient
+			!GameClient()->ViewCharacter(SpectatorClientId).m_Active) // bestclient
 		{
 			TextRender()->TextColor(1.0f, 1.0f, 1.0f, 0.25f);
 			TeeAlpha = 0.5f;
@@ -558,21 +585,21 @@ void CSpectator::OnRender()
 		if(g_Config.m_ClShowIds)
 		{
 			char aClientId[16];
-			GameClient()->FormatClientId(GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId, aClientId, EClientIdFormat::INDENT_AUTO);
+			GameClient()->FormatClientId(SpectatorClientId, aClientId, EClientIdFormat::INDENT_AUTO);
 			TextRender()->TextEx(&NameCursor, aClientId);
 		}
 
 		// TClient
-		if(pInfo && pInfo->m_ClientId > 0 && g_Config.m_TcWarList && g_Config.m_TcWarListSpectate && GameClient()->m_WarList.GetAnyWar(pInfo->m_ClientId))
+		if(pInfo->m_ClientId > 0 && g_Config.m_TcWarList && g_Config.m_TcWarListSpectate && GameClient()->m_WarList.GetAnyWar(pInfo->m_ClientId))
 		{
 			TextRender()->TextColor(GameClient()->m_WarList.GetPriorityColor(pInfo->m_ClientId));
 		}
 
-		TextRender()->TextEx(&NameCursor, GameClient()->m_aClients[GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId].m_aName);
+		TextRender()->TextEx(&NameCursor, GameClient()->m_aClients[SpectatorClientId].m_aName);
 
 		if(GameClient()->m_MultiViewActivated)
 		{
-			if(GameClient()->m_aMultiViewId[GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId])
+			if(GameClient()->m_aMultiViewId[SpectatorClientId])
 			{
 				TextRender()->TextColor(0.1f, 1.0f, 0.1f, PlayerSelected ? 1.0f : 0.5f);
 				TextRender()->Text(Width / 2.0f + x + 50.0f + 180.0f, Height / 2.0f + y + BoxMove + (LineHeight - FontSize) / 2.f, FontSize - 3, "⬤", 220.0f);
@@ -586,9 +613,9 @@ void CSpectator::OnRender()
 
 		// flag
 		if(GameClient()->m_Snap.m_pGameInfoObj && (GameClient()->m_Snap.m_pGameInfoObj->m_GameFlags & GAMEFLAG_FLAGS) &&
-			GameClient()->m_Snap.m_pGameDataObj && (GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierRed == GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId || GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierBlue == GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId))
+			GameClient()->m_Snap.m_pGameDataObj && (GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierRed == SpectatorClientId || GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierBlue == SpectatorClientId))
 		{
-			if(GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierBlue == GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId)
+			if(GameClient()->m_Snap.m_pGameDataObj->m_FlagCarrierBlue == SpectatorClientId)
 				Graphics()->TextureSet(GameClient()->m_GameSkin.m_SpriteFlagBlue);
 			else
 				Graphics()->TextureSet(GameClient()->m_GameSkin.m_SpriteFlagRed);
@@ -602,18 +629,19 @@ void CSpectator::OnRender()
 			Graphics()->QuadsEnd();
 		}
 
-		CTeeRenderInfo TeeInfo = GameClient()->m_BestClient.TeeRenderInfoForClient(GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId); // bestclient
+		CTeeRenderInfo TeeInfo = GameClient()->m_BestClient.TeeRenderInfoForClient(SpectatorClientId); // bestclient
 		TeeInfo.m_Size *= TeeSizeMod;
 
 		RenderTools()->RenderIdleTeeAtCenter(&TeeInfo, vec2(Width / 2.0f + x + 20.0f, Height / 2.0f + y + BoxMove + LineHeight / 2.0f), EMOTE_NORMAL, vec2(1.0f, 0.0f), TeeAlpha);
 
-		if(GameClient()->m_aClients[GameClient()->m_Snap.m_apInfoByDDTeamName[i]->m_ClientId].m_Friend)
+		if(Entry.m_Friend)
 		{
 			TextRender()->TextColor(color_cast<ColorRGBA>(ColorHSLA(g_Config.m_ClMessageFriendColor)));
 			TextRender()->Text(Width / 2.0f + x - TeeInfo.m_Size / 2.0f, Height / 2.0f + y + BoxMove + (LineHeight - FontSize) / 2.f, FontSize, "♥", 220.0f);
 			TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);
 		}
 
+		++SectionRows;
 		y += LineHeight;
 	}
 	TextRender()->TextColor(1.0f, 1.0f, 1.0f, 1.0f);

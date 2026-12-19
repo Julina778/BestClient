@@ -60,6 +60,7 @@
 // bestclient
 #include "components/bestclient/automargin.h" // bestclient
 #include "components/bestclient/chat_bubbles.h" // bestclient
+#include "components/bestclient/player_status.h" // alclient
 #include "components/bestclient/clientindicator/client_indicator.h" // bestclient
 #include "components/bestclient/cloud_input.h" // bestclient
 #include "components/bestclient/cursor_trail.h" // bestclient
@@ -296,6 +297,7 @@ public:
 	// bestclient
 	CHudEditor m_HudEditor; // bestclient
 	CChatBubbles m_ChatBubbles; // bestclient
+	CPlayerStatus m_PlayerStatus; // alclient
 	CPhysicBalls m_PhysicBalls; // bestclient
 	CCursorTrail m_CursorTrail; // bestclient
 	CBcUiAnimations m_BcUiAnimations; // bestclient
