@@ -77,6 +77,13 @@ public:
 	int m_TeeCoordX100;
 	float m_FontSizeTeeCoords;
 	// bestclient
+	// alclient: owned weapons
+	bool m_ShowWeapons = false;
+	bool m_HasShotgun = false;
+	bool m_HasGrenade = false;
+	bool m_HasNinja = false;
+	bool m_HasLaser = false;
+	float m_FontSizeWeapons = 0.0f;
 };
 
 // Part Types
@@ -1198,6 +1205,60 @@ public:
 };
 // bestclient
 
+// alclient: owned weapons (ported from RClient), drawn with the current game skin's weapon textures
+class CNamePlatePartWeapons : public CNamePlatePartIcon
+{
+private:
+	int m_Weapon;
+
+public:
+	CNamePlatePartWeapons(CGameClient &This, int Weapon) :
+		CNamePlatePartIcon(This), m_Weapon(Weapon) {}
+	void Update(CGameClient &This, const CNamePlateData &Data) override
+	{
+		m_ShiftOnInvis = false; // Unowned weapons take no space, so owned ones stay centered
+		if(!Data.m_ShowWeapons)
+		{
+			m_Visible = false;
+			return;
+		}
+		switch(m_Weapon)
+		{
+		case WEAPON_SHOTGUN: m_Visible = Data.m_HasShotgun; break;
+		case WEAPON_GRENADE: m_Visible = Data.m_HasGrenade; break;
+		case WEAPON_NINJA: m_Visible = Data.m_HasNinja; break;
+		case WEAPON_LASER: m_Visible = Data.m_HasLaser; break;
+		default: m_Visible = false; break;
+		}
+		if(!m_Visible)
+			return;
+		m_Texture = This.m_GameSkin.m_aSpriteWeapons[m_Weapon];
+		float ScaleX, ScaleY;
+		This.Graphics()->GetSpriteScale(g_pData->m_Weapons.m_aId[m_Weapon].m_pSpriteBody, ScaleX, ScaleY);
+		const float MaxSide = Data.m_FontSizeWeapons * 1.6f;
+		m_DrawSize = vec2(MaxSide * ScaleX, MaxSide * ScaleY);
+		// Drawn tilted 45 degrees; layout uses the rotated bounding box
+		const float Bound = (m_DrawSize.x + m_DrawSize.y) / std::sqrt(2.0f);
+		m_Size = vec2(Bound, Bound);
+		m_Padding.y = Data.m_FontSizeWeapons / 2.0f;
+		m_Color.a = Data.m_Color.a;
+	}
+	void Render(CGameClient &This, vec2 Pos) const override
+	{
+		IGraphics::CQuadItem QuadItem(Pos.x - m_DrawSize.x / 2.0f, Pos.y - m_DrawSize.y / 2.0f, m_DrawSize.x, m_DrawSize.y);
+		This.Graphics()->TextureSet(m_Texture);
+		This.Graphics()->QuadsBegin();
+		This.Graphics()->SetColor(m_Color);
+		This.Graphics()->QuadsSetRotation(-pi / 4.0f);
+		This.Graphics()->QuadsDrawTL(&QuadItem, 1);
+		This.Graphics()->QuadsEnd();
+		This.Graphics()->QuadsSetRotation(0.0f);
+	}
+
+private:
+	vec2 m_DrawSize = vec2(0.0f, 0.0f);
+};
+
 class CNamePlatePartBClientVersion : public CNamePlatePartText
 {
 private:
@@ -1310,6 +1371,13 @@ private:
 			AddPart<CNamePlatePartDirection>(This, DIRECTION_LEFT);
 			AddPart<CNamePlatePartDirection>(This, DIRECTION_UP);
 			AddPart<CNamePlatePartDirection>(This, DIRECTION_RIGHT);
+			AddPart<CNamePlatePartNewLine>(This);
+
+			// alclient
+			AddPart<CNamePlatePartWeapons>(This, WEAPON_SHOTGUN);
+			AddPart<CNamePlatePartWeapons>(This, WEAPON_GRENADE);
+			AddPart<CNamePlatePartWeapons>(This, WEAPON_LASER);
+			AddPart<CNamePlatePartWeapons>(This, WEAPON_NINJA);
 		}
 	}
 
@@ -1671,6 +1739,18 @@ void CNamePlates::RenderNamePlateGame(vec2 Position, const CNetObj_PlayerInfo *p
 		}
 	}
 
+	// alclient: owned weapons
+	Data.m_FontSizeWeapons = 18.0f + 20.0f * (g_Config.m_ClNamePlatesWeaponsSize - 50) / 100.0f;
+	Data.m_ShowWeapons = g_Config.m_ClNamePlatesWeapons && (!pPlayerInfo->m_Local || g_Config.m_ClNamePlatesWeaponsOwn);
+	if(Data.m_ShowWeapons)
+	{
+		const CCharacterCore &Predicted = GameClient()->m_aClients[pPlayerInfo->m_ClientId].m_RegularPredicted;
+		Data.m_HasShotgun = Predicted.m_aWeapons[WEAPON_SHOTGUN].m_Got && g_Config.m_ClNamePlatesWeaponsShotgun;
+		Data.m_HasGrenade = Predicted.m_aWeapons[WEAPON_GRENADE].m_Got && g_Config.m_ClNamePlatesWeaponsGrenade;
+		Data.m_HasNinja = Predicted.m_aWeapons[WEAPON_NINJA].m_Got && g_Config.m_ClNamePlatesWeaponsNinja;
+		Data.m_HasLaser = Predicted.m_aWeapons[WEAPON_LASER].m_Got && g_Config.m_ClNamePlatesWeaponsLaser;
+	}
+
 	// TClient
 	if(g_Config.m_TcWarList && g_Config.m_TcWarListShowClan && GameClient()->m_WarList.GetWarData(pPlayerInfo->m_ClientId).m_WarClan)
 		Data.m_ShowClan = true;
@@ -1793,6 +1873,14 @@ void CNamePlates::RenderNamePlatePreview(vec2 Position, int Dummy)
 	Data.m_JumpsLeft = 3;
 	Data.m_JumpsUsed = 2;
 	Data.m_FontSizeJumps = FontSizeJumps;
+
+	// alclient: owned weapons preview
+	Data.m_ShowWeapons = g_Config.m_ClNamePlatesWeapons != 0;
+	Data.m_FontSizeWeapons = 18.0f + 20.0f * (g_Config.m_ClNamePlatesWeaponsSize - 50) / 100.0f;
+	Data.m_HasShotgun = g_Config.m_ClNamePlatesWeaponsShotgun;
+	Data.m_HasGrenade = g_Config.m_ClNamePlatesWeaponsGrenade;
+	Data.m_HasNinja = g_Config.m_ClNamePlatesWeaponsNinja;
+	Data.m_HasLaser = g_Config.m_ClNamePlatesWeaponsLaser;
 
 	// bestclient
 	Data.m_ShowBClientIndicator = g_Config.m_BcClientIndicatorInNamePlate &&

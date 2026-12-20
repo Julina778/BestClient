@@ -661,11 +661,30 @@ MACRO_CONFIG_INT(ClLaserPathOthers, al_laser_path_others, 0, 0, 1, CFGFLAG_CLIEN
 MACRO_CONFIG_INT(ClShowDJ, al_show_jumps, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show remaining double jumps of a tee")
 MACRO_CONFIG_INT(ClShowJumpsSize, al_show_jumps_size, 80, 0, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Size of double jump indicators")
 
+// Show Weapons on Nameplates
+MACRO_CONFIG_INT(ClNamePlatesWeapons, al_nameplates_weapons, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show owned weapons of a tee above its nameplate")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsSize, al_nameplates_weapons_size, 80, 0, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Size of weapon icons in nameplates")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsOwn, al_nameplates_weapons_own, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show own (and dummy) weapons in nameplates")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsShotgun, al_nameplates_weapons_shotgun, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show shotgun in nameplates")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsGrenade, al_nameplates_weapons_grenade, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show grenade in nameplates")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsNinja, al_nameplates_weapons_ninja, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show ninja in nameplates")
+MACRO_CONFIG_INT(ClNamePlatesWeaponsLaser, al_nameplates_weapons_laser, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show laser in nameplates")
+
 // Show Settings Gear
 MACRO_CONFIG_INT(ClShowSettingsGear, al_show_settings_gear, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show gear icon above players who have settings open (vanilla PLAYERFLAG_IN_MENU)")
 
 // Spectator Friends
 MACRO_CONFIG_INT(ClSpectatorFriendsFirst, al_spectator_friends_first, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Spectator selector: show friends as a separate group at the front")
+
+// Lerp Animation (speed: lower = smoother/slower)
+MACRO_CONFIG_INT(ClAnimFeet, al_anim_feet, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable feet LERP")
+MACRO_CONFIG_INT(ClAnimGuns, al_anim_guns, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable guns LERP (gun, shotgun, grenade, laser)")
+MACRO_CONFIG_INT(ClAnimHammer, al_anim_hammer, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable hammer LERP")
+MACRO_CONFIG_INT(ClAnimNinja, al_anim_ninja, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable ninja LERP")
+MACRO_CONFIG_INT(ClAnimFeetSpeed, al_anim_feet_speed, 30, 1, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Feet LERP speed")
+MACRO_CONFIG_INT(ClAnimGunsSpeed, al_anim_guns_speed, 30, 1, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Guns LERP speed")
+MACRO_CONFIG_INT(ClAnimHammerSpeed, al_anim_hammer_speed, 30, 1, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hammer LERP speed")
+MACRO_CONFIG_INT(ClAnimNinjaSpeed, al_anim_ninja_speed, 30, 1, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Ninja LERP speed")
 
 // Scoreboard
 //MACRO_CONFIG_INT(ClScoreboardPoints, al_scoreboard_points, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show points on the scoreboard")

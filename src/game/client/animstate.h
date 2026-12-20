@@ -21,6 +21,12 @@ public:
 	const CAnimKeyframe *GetAttach() const { return &m_Attach; }
 	void Set(const CAnimation *pAnim, float Time);
 	void Add(const CAnimation *pAnim, float Time, float Amount);
+	void SetFootPos(bool Front, float X, float Y) // alesstya: lerp animation
+	{
+		CAnimKeyframe &Foot = Front ? m_FrontFoot : m_BackFoot;
+		Foot.m_X = X;
+		Foot.m_Y = Y;
+	}
 
 	const static CAnimState *GetIdle();
 };

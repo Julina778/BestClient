@@ -39,6 +39,60 @@
 #include <game/client/prediction/entity.h>
 #include <game/client/prediction/gameworld.h>
 
+// alesstya: lerp animation
+namespace
+{
+struct SLerpAnimPoint
+{
+	vec2 m_Pos = vec2(0.0f, 0.0f);
+	float m_LastTime = -1.0f;
+};
+
+struct SLerpAnimClient
+{
+	SLerpAnimPoint m_aFeet[2];
+	SLerpAnimPoint m_Weapon;
+	vec2 m_LastPlayerPos = vec2(0.0f, 0.0f);
+	float m_LastPlayerTime = -1.0f;
+
+	// Detect respawn / teleport: the tee moved further in one frame than it could by normal movement.
+	// In that case reset all points so they snap to the new position instead of flying over.
+	void TrackPlayer(vec2 Pos, float Now, float Dt)
+	{
+		const float MaxSpeed = 6000.0f; // units per second, above any normal movement
+		const bool Known = m_LastPlayerTime >= 0.0f && Now >= m_LastPlayerTime && Now - m_LastPlayerTime <= 0.25f;
+		if(!Known || distance(Pos, m_LastPlayerPos) > 150.0f + MaxSpeed * std::clamp(Dt, 0.0f, 0.1f))
+		{
+			m_aFeet[0].m_LastTime = -1.0f;
+			m_aFeet[1].m_LastTime = -1.0f;
+			m_Weapon.m_LastTime = -1.0f;
+		}
+		m_LastPlayerPos = Pos;
+		m_LastPlayerTime = Now;
+	}
+};
+
+SLerpAnimClient s_aLerpAnim[MAX_CLIENTS];
+
+// Speed: 1..100 (higher = faster, 100 still smooths slightly). Frame-rate independent, tuned to match a 60 fps per-frame lerp.
+// Only snaps when the point wasn't rendered recently (player off-screen / respawned), never because of distance.
+vec2 LerpAnimSmooth(SLerpAnimPoint &Point, vec2 Target, bool Enabled, int Speed, float Now, float Dt)
+{
+	const bool Stale = Point.m_LastTime < 0.0f || Now - Point.m_LastTime > 0.25f || Now < Point.m_LastTime;
+	Point.m_LastTime = Now;
+	if(!Enabled || Stale)
+	{
+		Point.m_Pos = Target;
+		return Target;
+	}
+	const float Keep = 1.0f - std::clamp(Speed, 1, 100) / 101.0f;
+	const float Factor = 1.0f - std::pow(Keep, std::clamp(Dt, 0.0f, 0.1f) * 60.0f);
+	Point.m_Pos = mix(Point.m_Pos, Target, Factor);
+	return Point.m_Pos;
+}
+}
+// alesstya: lerp animation
+
 static float CalculateHandAngle(vec2 Dir, float AngleOffset)
 {
 	const float Angle = angle(Dir);
@@ -1035,6 +1089,14 @@ void CPlayers::RenderPlayer(
 	RenderInfo.m_EnchantmentTime = SkinGlintTime;
 	// bestclient
 
+	// alesstya: lerp animation
+	const bool LerpAnim = !RenderGhost && in_range(ClientId, MAX_CLIENTS - 1);
+	const float LerpAnimNow = Client()->LocalTime();
+	const float LerpAnimDt = Client()->RenderFrameTime();
+	if(LerpAnim)
+		s_aLerpAnim[ClientId].TrackPlayer(Position, LerpAnimNow, LerpAnimDt);
+	// alesstya: lerp animation
+
 	// draw gun
 	if(Player.m_Weapon >= 0)
 	{
@@ -1075,6 +1137,16 @@ void CPlayers::RenderPlayer(
 			const float WeaponScale = RenderInfo.m_Size / 64.0f;
 			float WeaponAngle = 0.0f;
 			const auto DrawWeapon = [&]() {
+				// alesstya: lerp animation
+				if(LerpAnim)
+				{
+					const bool Hammer = Player.m_Weapon == WEAPON_HAMMER;
+					const bool Ninja = Player.m_Weapon == WEAPON_NINJA;
+					const bool Enabled = Hammer ? g_Config.m_ClAnimHammer : Ninja ? g_Config.m_ClAnimNinja : g_Config.m_ClAnimGuns;
+					const int Speed = Hammer ? g_Config.m_ClAnimHammerSpeed : Ninja ? g_Config.m_ClAnimNinjaSpeed : g_Config.m_ClAnimGunsSpeed;
+					WeaponPosition = LerpAnimSmooth(s_aLerpAnim[ClientId].m_Weapon, WeaponPosition, Enabled, Speed, LerpAnimNow, LerpAnimDt);
+				}
+				// alesstya: lerp animation
 				Graphics()->QuadsSetRotation(WeaponAngle);
 				Graphics()->RenderQuadContainerAsSprite(m_WeaponEmoteQuadContainerIndex, QuadOffset, WeaponPosition.x, WeaponPosition.y, WeaponScale, WeaponScale);
 				if(!RenderGhost && BestClientShouldEnchant(GameClient(), ClientId, true))
@@ -1317,6 +1389,22 @@ void CPlayers::RenderPlayer(
 
 		RenderTools()->RenderTee(&State, &RenderInfo, Player.m_Emote, Direction, ShadowPosition, g_Config.m_ClUnpredictedShadowAlpha / 100.f, Local, JellyDeform.m_BodyScale, JellyDeform.m_FeetScale, JellyDeform.m_BodyAngle, JellyDeform.m_FeetAngle); // bestclient
 	}
+
+	// alesstya: lerp animation
+	if(LerpAnim)
+	{
+		float AnimScale, BaseSize;
+		CRenderTools::GetRenderTeeAnimScaleAndBaseSize(&RenderInfo, AnimScale, BaseSize);
+		for(int Foot = 0; Foot < 2; Foot++)
+		{
+			const CAnimKeyframe *pFoot = Foot ? State.GetFrontFoot() : State.GetBackFoot();
+			const vec2 Target = Position + vec2(pFoot->m_X, pFoot->m_Y) * AnimScale;
+			const vec2 Smoothed = LerpAnimSmooth(s_aLerpAnim[ClientId].m_aFeet[Foot], Target, g_Config.m_ClAnimFeet != 0, g_Config.m_ClAnimFeetSpeed, LerpAnimNow, LerpAnimDt);
+			if(AnimScale > 0.0f)
+				State.SetFootPos(Foot != 0, (Smoothed.x - Position.x) / AnimScale, (Smoothed.y - Position.y) / AnimScale);
+		}
+	}
+	// alesstya: lerp animation
 
 	RenderInfo.m_EnchantmentTime = SkinGlintTime; // bestclient
 	if(ClientId >= 0 && ClientId == GameClient()->m_aLocalIds[0] && !RenderGhost && Client()->State() == IClient::STATE_ONLINE) // bestclient

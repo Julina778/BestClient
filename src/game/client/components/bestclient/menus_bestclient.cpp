@@ -1448,6 +1448,11 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 	{
 		static float s_TeeStatsPhase = 0.0f;
 		static float s_TeeDJPhase = 0.0f;
+		static float s_TeeWeaponsPhase = 0.0f;
+		const bool TeeWeaponsExpanded = g_Config.m_ClNamePlatesWeapons != 0;
+		BCUiAnimations::UpdateModuleRevealPhase(s_TeeWeaponsPhase, TeeWeaponsExpanded, Client()->RenderFrameTime());
+		const float TeeWeaponsTargetHeight = LineSize * 6.0f;
+		const float TeeWeaponsHeight = TeeWeaponsTargetHeight * s_TeeWeaponsPhase;
 
 		const bool TeeStatsExpanded = g_Config.m_ClShowFlags != 0;
 		const bool TeeDJExpanded = g_Config.m_ClShowDJ != 0;
@@ -1461,7 +1466,7 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 		const float TeeStatsHeight = TeeStatsTargetHeight * s_TeeStatsPhase;
 		const float TeeDJHeight = TeeDJTargetHeight * s_TeeDJPhase;
 
-		const float ContentHeight = LineSize + MarginSmall + LineSize + TeeStatsHeight + LineSize + TeeDJHeight + LineSize;
+		const float ContentHeight = LineSize + MarginSmall + LineSize + TeeStatsHeight + LineSize + TeeDJHeight + LineSize + TeeWeaponsHeight + LineSize;
 
 		CUIRect Content, Label, Visible;
 		BeginBlock(RightColumn, ContentHeight, Content);
@@ -1504,6 +1509,28 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 			Expand.HSplitTop(LineSize, &OptionRect, &Expand);
 			Ui()->DoScrollbarOption(&g_Config.m_ClShowJumpsSize, &g_Config.m_ClShowJumpsSize, &OptionRect, BcLocalize("Size of double jump"), 1, 150);
 		}
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeapons, BcLocalize("Show weapons of a tee"), &g_Config.m_ClNamePlatesWeapons, &Content, LineSize);
+
+		if(TeeWeaponsHeight > 0.0f)
+		{
+			Content.HSplitTop(TeeWeaponsHeight, &Visible, &Content);
+			Ui()->ClipEnable(&Visible);
+			struct SScopedClip
+			{
+				CUi *m_pUi;
+				~SScopedClip() { m_pUi->ClipDisable(); }
+			} ClipGuard{Ui()};
+
+			CUIRect Expand = {Visible.x, Visible.y, Visible.w, TeeWeaponsTargetHeight};
+			CUIRect OptionRect;
+			Expand.HSplitTop(LineSize, &OptionRect, &Expand);
+			Ui()->DoScrollbarOption(&g_Config.m_ClNamePlatesWeaponsSize, &g_Config.m_ClNamePlatesWeaponsSize, &OptionRect, BcLocalize("Weapons size"), 1, 150);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeaponsOwn, BcLocalize("Show own weapons"), &g_Config.m_ClNamePlatesWeaponsOwn, &Expand, LineSize);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeaponsShotgun, BcLocalize("Show shotgun"), &g_Config.m_ClNamePlatesWeaponsShotgun, &Expand, LineSize);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeaponsGrenade, BcLocalize("Show grenade"), &g_Config.m_ClNamePlatesWeaponsGrenade, &Expand, LineSize);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeaponsLaser, BcLocalize("Show laser"), &g_Config.m_ClNamePlatesWeaponsLaser, &Expand, LineSize);
+			DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClNamePlatesWeaponsNinja, BcLocalize("Show ninja"), &g_Config.m_ClNamePlatesWeaponsNinja, &Expand, LineSize);
+		}
 		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClShowSettingsGear, BcLocalize("Show gear icon above players who have settings open"), &g_Config.m_ClShowSettingsGear, &Content, LineSize);
 		RightColumn.HSplitTop(MarginBetweenViews, nullptr, &RightColumn);
 	}
@@ -1520,6 +1547,54 @@ void CMenus::RenderSettingsBestClientAlesstya(CUIRect MainView)
 		Content.HSplitTop(MarginSmall, nullptr, &Content);
 
 		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_ClSpectatorFriendsFirst, BcLocalize("Show friends first in spectator menu"), &g_Config.m_ClSpectatorFriendsFirst, &Content, LineSize);
+		RightColumn.HSplitTop(MarginBetweenViews, nullptr, &RightColumn);
+	}
+
+	// Right Side --- Lerp Animation ---
+	{
+		struct SAnimOption
+		{
+			int *m_pEnabled;
+			int *m_pSpeed;
+			const char *m_pLabel;
+			float m_Phase;
+		};
+		static SAnimOption s_aAnimOptions[] = {
+			{&g_Config.m_ClAnimFeet, &g_Config.m_ClAnimFeetSpeed, "Enable feet LERP", 0.0f},
+			{&g_Config.m_ClAnimGuns, &g_Config.m_ClAnimGunsSpeed, "Enable guns LERP", 0.0f},
+			{&g_Config.m_ClAnimHammer, &g_Config.m_ClAnimHammerSpeed, "Enable hammer LERP", 0.0f},
+			{&g_Config.m_ClAnimNinja, &g_Config.m_ClAnimNinjaSpeed, "Enable ninja LERP", 0.0f},
+		};
+
+		float ContentHeight = LineSize + MarginSmall;
+		float aExpandHeights[std::size(s_aAnimOptions)];
+		for(size_t i = 0; i < std::size(s_aAnimOptions); i++)
+		{
+			BCUiAnimations::UpdateModuleRevealPhase(s_aAnimOptions[i].m_Phase, *s_aAnimOptions[i].m_pEnabled != 0, Client()->RenderFrameTime());
+			aExpandHeights[i] = LineSize * BCUiAnimations::EaseOutCubic(s_aAnimOptions[i].m_Phase);
+			ContentHeight += LineSize + aExpandHeights[i];
+		}
+
+		CUIRect Content, Label, Visible;
+		BeginBlock(RightColumn, ContentHeight, Content);
+
+		Content.HSplitTop(LineSize, &Label, &Content);
+		Ui()->DoLabel(&Label, BcLocalize("Lerp Animation"), HeadlineFontSize, TEXTALIGN_ML);
+		Content.HSplitTop(MarginSmall, nullptr, &Content);
+
+		for(size_t i = 0; i < std::size(s_aAnimOptions); i++)
+		{
+			DoButton_CheckBoxAutoVMarginAndSet(s_aAnimOptions[i].m_pEnabled, BcLocalize(s_aAnimOptions[i].m_pLabel), s_aAnimOptions[i].m_pEnabled, &Content, LineSize);
+
+			if(aExpandHeights[i] > 0.0f)
+			{
+				Content.HSplitTop(aExpandHeights[i], &Visible, &Content);
+				Ui()->ClipEnable(&Visible);
+				CUIRect OptionRect = {Visible.x, Visible.y, Visible.w, LineSize};
+				Ui()->DoScrollbarOption(s_aAnimOptions[i].m_pSpeed, s_aAnimOptions[i].m_pSpeed, &OptionRect, BcLocalize("LERP speed"), 1, 100);
+				Ui()->ClipDisable();
+			}
+		}
 		RightColumn.HSplitTop(MarginBetweenViews, nullptr, &RightColumn);
 	}
 
