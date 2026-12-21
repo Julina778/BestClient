@@ -320,12 +320,18 @@ void CPlayers::RenderHookCollLine(
 			return vec2(1, 0);
 		return normalize(vec2(MouseX, MouseY));
 	};
+	auto PathPredictionTuning = [&]() -> const CTuningParams * {
+		CCharacter *pChar = GameClient()->m_PredictedWorld.GetCharacterById(ClientId);
+		if(pChar)
+			return pChar->GetTuning(pChar->GetOverriddenTuneZone());
+		return GameClient()->m_PredictedWorld.GlobalTuning();
+	};
 
 	if((g_Config.m_ClGrenadePathOthers == 1 || Local) && g_Config.m_ClGrenadePath && Player.m_Weapon == WEAPON_GRENADE)
 	{
 		const float Alpha = PathPredictionAlpha();
 		const vec2 ExDirection = PathPredictionDirection();
-		int projlifetime = (int)(GameClient()->m_PredictedWorld.GameTickSpeed() * GameClient()->m_PredictedWorld.GlobalTuning()->m_GrenadeLifetime);
+		int projlifetime = (int)(GameClient()->m_PredictedWorld.GameTickSpeed() * PathPredictionTuning()->m_GrenadeLifetime);
 		vec2 OldGPos = vec2(Position.x, Position.y) + ExDirection * CCharacterCore::PhysicalSize() * 0.75f;
 		// stack object: inserted into the predicted world here, removed again by its destructor at end of scope
 		CProjectile Proj(&GameClient()->m_PredictedWorld, WEAPON_GRENADE, ClientId, OldGPos, ExDirection, projlifetime, false, false, 0, LAYER_GAME, -1);
@@ -384,7 +390,9 @@ void CPlayers::RenderHookCollLine(
 	{
 		const float Alpha = PathPredictionAlpha();
 		const vec2 ExDirection = PathPredictionDirection();
-		float LaserReach = GameClient()->m_PredictedWorld.GlobalTuning()->m_LaserReach;
+		float LaserReach = PathPredictionTuning()->m_LaserReach;
+		const bool PredictEvents = GameClient()->m_PredictedWorld.m_WorldConfig.m_PredictEvents;
+		GameClient()->m_PredictedWorld.m_WorldConfig.m_PredictEvents = false;
 		CLaser Laser(&GameClient()->m_PredictedWorld, Position, ExDirection, LaserReach, ClientId, WEAPON_LASER);
 		CLaser *Proj = &Laser;
 		int InitialTick = Proj->GameWorld()->m_GameTick;
@@ -405,6 +413,7 @@ void CPlayers::RenderHookCollLine(
 				Lines.push_back(CurPos);
 			}
 		}
+		GameClient()->m_PredictedWorld.m_WorldConfig.m_PredictEvents = PredictEvents;
 		bool Hit = (Proj->m_Energy == -2) && ((!GameClient()->m_GameWorld.m_WorldConfig.m_IsFNG) || (GameClient()->m_aClients[Proj->laser_last_hit->m_Id].m_Team != GameClient()->m_aClients[ClientId].m_Team));
 		if(Hit || AlwaysRenderHookColl || RenderHookCollPlayer)
 		{

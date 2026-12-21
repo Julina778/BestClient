@@ -45,6 +45,9 @@ void CPlayerStatus::RenderGears()
 		const CNetObj_PlayerInfo *pInfo = GameClient()->m_Snap.m_apPlayerInfos[i];
 		if(!pInfo || pInfo->m_Local)
 			continue;
+		// Our own inactive tee (main or dummy) keeps the flags it last sent, so IN_MENU there is stale
+		if(Client()->State() != IClient::STATE_DEMOPLAYBACK && (i == GameClient()->m_aLocalIds[0] || i == GameClient()->m_aLocalIds[1]))
+			continue;
 		if(!SettingsOpen(i))
 			continue;
 		const vec2 Pos = GameClient()->m_aClients[i].m_RenderPos + vec2(0.0f, -46.0f);
